@@ -30,15 +30,22 @@ target_compile_options(oct_warnings INTERFACE
 add_library(oct_core STATIC
   src/acquisition/file_frame_source.cpp
   src/common/raw_frame.cpp
+  src/processing/background_subtraction.cpp
 )
 target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(oct_core PRIVATE oct_warnings)
 
 if(CMAKE_CUDA_COMPILER)
-  target_sources(oct_core PRIVATE src/processing/gpu_smoke.cu)
+  target_sources(oct_core PRIVATE
+    src/processing/gpu_smoke.cu
+    src/processing/background_subtraction_cuda.cu
+  )
   target_compile_definitions(oct_core PUBLIC OCT_HAS_CUDA=1)
 else()
-  target_sources(oct_core PRIVATE src/processing/gpu_smoke_cpu.cpp)
+  target_sources(oct_core PRIVATE
+    src/processing/gpu_smoke_cpu.cpp
+    src/processing/background_subtraction_nocuda.cpp
+  )
 endif()
 
 add_executable(oct_cli apps/oct_cli.cpp)
@@ -53,3 +60,7 @@ add_test(NAME cli_runs COMMAND oct_cli)
 add_executable(oct_frame_test tests/test_frame_loading.cpp)
 target_link_libraries(oct_frame_test PRIVATE oct_core oct_warnings)
 add_test(NAME frame_loading COMMAND oct_frame_test)
+
+add_executable(oct_background_test tests/test_background_subtraction.cpp)
+target_link_libraries(oct_background_test PRIVATE oct_core oct_warnings)
+add_test(NAME background_subtraction COMMAND oct_background_test)
