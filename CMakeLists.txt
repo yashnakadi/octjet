@@ -27,7 +27,10 @@ target_compile_options(oct_warnings INTERFACE
   $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>
 )
 
-add_library(oct_core STATIC)
+add_library(oct_core STATIC
+  src/acquisition/file_frame_source.cpp
+  src/common/raw_frame.cpp
+)
 target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(oct_core PRIVATE oct_warnings)
 
@@ -46,3 +49,7 @@ add_executable(oct_smoke_test tests/test_smoke.cpp)
 target_link_libraries(oct_smoke_test PRIVATE oct_core oct_warnings)
 add_test(NAME smoke COMMAND oct_smoke_test)
 add_test(NAME cli_runs COMMAND oct_cli)
+
+add_executable(oct_frame_test tests/test_frame_loading.cpp)
+target_link_libraries(oct_frame_test PRIVATE oct_core oct_warnings)
+add_test(NAME frame_loading COMMAND oct_frame_test)
