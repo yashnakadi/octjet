@@ -1,11 +1,34 @@
 #include "oct/background_subtraction.hpp"
+#include "oct/device_frame_buffer.hpp"
 #include "oct/raw_frame.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <vector>
+
+// CudaBackgroundSubtractor and DeviceFrameBuffer directly own their
+// preallocated CUDA device buffers and are intentionally non-copyable and
+// non-movable.
+static_assert(!std::is_copy_constructible_v<oct::CudaBackgroundSubtractor>,
+              "CudaBackgroundSubtractor must not be copy-constructible");
+static_assert(!std::is_copy_assignable_v<oct::CudaBackgroundSubtractor>,
+              "CudaBackgroundSubtractor must not be copy-assignable");
+static_assert(!std::is_move_constructible_v<oct::CudaBackgroundSubtractor>,
+              "CudaBackgroundSubtractor must not be move-constructible");
+static_assert(!std::is_move_assignable_v<oct::CudaBackgroundSubtractor>,
+              "CudaBackgroundSubtractor must not be move-assignable");
+
+static_assert(!std::is_copy_constructible_v<oct::DeviceFrameBuffer>,
+              "DeviceFrameBuffer must not be copy-constructible");
+static_assert(!std::is_copy_assignable_v<oct::DeviceFrameBuffer>,
+              "DeviceFrameBuffer must not be copy-assignable");
+static_assert(!std::is_move_constructible_v<oct::DeviceFrameBuffer>,
+              "DeviceFrameBuffer must not be move-constructible");
+static_assert(!std::is_move_assignable_v<oct::DeviceFrameBuffer>,
+              "DeviceFrameBuffer must not be move-assignable");
 
 namespace {
 
@@ -39,7 +62,8 @@ void checkThrowsContaining(Fn&& fn, const char* needle, int line) {
 #define CHECK_THROWS(expr, needle) \
     checkThrowsContaining([&] { (void)(expr); }, needle, __LINE__)
 
-// Runs one CUDA subtraction and compares against fixed expected values.
+// Runs one CUDA subtraction into a device buffer, downloads the result, and
+// compares against fixed expected values.
 void checkCudaSubtraction(oct::FrameDimensions dims,
                           const std::vector<std::uint16_t>& raw,
                           const std::vector<float>& backgroundValues,
@@ -47,11 +71,13 @@ void checkCudaSubtraction(oct::FrameDimensions dims,
                           int line) {
     const oct::RawFrame frame(dims, raw);
     const oct::BackgroundSpectrum background(backgroundValues);
+    oct::DeviceFrameBuffer deviceOutput(dims);
     std::vector<float> output(frame.sampleCount(),
                               std::numeric_limits<float>::quiet_NaN());
 
     oct::CudaBackgroundSubtractor subtractor(dims);
-    subtractor.subtract(frame.view(), background, output.data(), output.size());
+    subtractor.subtract(frame.view(), background, deviceOutput);
+    deviceOutput.download(output.data(), output.size());
 
     for (std::size_t i = 0; i < expected.size(); ++i) {
         if (output[i] != expected[i]) {
@@ -82,34 +108,19 @@ void testBackgroundSpectrumValidation() {
 
 void testSubtractionValidation() {
     const oct::BackgroundSpectrum background(std::vector<float>{1.0f, 2.0f});
-    float dummy = 0.0f;
 
     // Zero or invalid dimensions.
-    CHECK_THROWS(oct::validateBackgroundSubtraction({0, 2}, background, &dummy, 0),
-                 "non-zero");
+    CHECK_THROWS(oct::validateBackgroundSubtraction({0, 2}, background), "non-zero");
     // Background size mismatch.
-    CHECK_THROWS(oct::validateBackgroundSubtraction({3, 2}, background, &dummy, 6),
+    CHECK_THROWS(oct::validateBackgroundSubtraction({3, 2}, background),
                  "does not match spectral samples");
-    // Null and incorrectly sized output buffers.
-    const oct::FrameDimensions dims{2, 2};
-    CHECK_THROWS(oct::validateBackgroundSubtraction(dims, background, nullptr, 4),
-                 "null");
-    CHECK_THROWS(oct::validateBackgroundSubtraction(dims, background, &dummy, 3),
-                 "does not match frame");
 
     // Invalid dimensions are rejected at construction on every build.
     CHECK_THROWS(oct::CudaBackgroundSubtractor({0, 1}), "non-zero");
+    CHECK_THROWS(oct::DeviceFrameBuffer({0, 1}), "non-zero");
 }
 
-// --- CUDA behavior tests. ---
-
-void testCudaUnavailable() {
-    if (oct::cudaProcessingAvailable()) {
-        return; // availability is exercised by the device tests below
-    }
-    // No silent CPU fallback: construction must fail clearly.
-    CHECK_THROWS(oct::CudaBackgroundSubtractor({4, 2}), "unavailable");
-}
+// --- CUDA behavior tests (require the Jetson/CUDA environment). ---
 
 void testCudaCorrectSubtraction() {
     checkCudaSubtraction({4, 1},
@@ -142,30 +153,30 @@ void testCudaNegativeOutput() {
 }
 
 void testCudaErrorPaths() {
-    oct::CudaBackgroundSubtractor subtractor({4, 2});
-    const oct::RawFrame frame({4, 2}, std::vector<std::uint16_t>(8, 1));
-    std::vector<float> output(frame.sampleCount(), 0.0f);
+    const oct::FrameDimensions dims{4, 2};
+    oct::CudaBackgroundSubtractor subtractor(dims);
+    const oct::RawFrame frame(dims, std::vector<std::uint16_t>(8, 1));
+    oct::DeviceFrameBuffer deviceOutput(dims);
 
     // Background size mismatch through the real subtract path.
     const oct::BackgroundSpectrum shortBackground(std::vector<float>{1.0f, 2.0f, 3.0f});
-    CHECK_THROWS(subtractor.subtract(frame.view(), shortBackground,
-                                     output.data(), output.size()),
+    CHECK_THROWS(subtractor.subtract(frame.view(), shortBackground, deviceOutput),
                  "does not match spectral samples");
 
     const oct::BackgroundSpectrum background(std::vector<float>(4, 0.0f));
-    // Null and incorrectly sized output buffers.
-    CHECK_THROWS(subtractor.subtract(frame.view(), background, nullptr, output.size()),
-                 "null");
-    CHECK_THROWS(subtractor.subtract(frame.view(), background, output.data(),
-                                     output.size() - 1),
-                 "does not match frame");
 
     // Frame dimensions not matching the preallocated device buffers.
     const oct::RawFrame otherFrame({4, 3}, std::vector<std::uint16_t>(12, 0));
-    std::vector<float> otherOutput(otherFrame.sampleCount(), 0.0f);
-    CHECK_THROWS(subtractor.subtract(otherFrame.view(), background,
-                                     otherOutput.data(), otherOutput.size()),
+    CHECK_THROWS(subtractor.subtract(otherFrame.view(), background, deviceOutput),
                  "do not match preallocated");
+
+    // Output device buffer dimensions not matching the subtractor.
+    oct::DeviceFrameBuffer wrongOutput({4, 3});
+    CHECK_THROWS(subtractor.subtract(frame.view(), background, wrongOutput),
+                 "output device buffer dimensions do not match");
+
+    // A matching output buffer still works after the rejected calls above.
+    subtractor.subtract(frame.view(), background, deviceOutput);
 }
 
 } // namespace
@@ -173,18 +184,10 @@ void testCudaErrorPaths() {
 int main() {
     testBackgroundSpectrumValidation();
     testSubtractionValidation();
-    testCudaUnavailable();
-
-    if (oct::cudaProcessingAvailable()) {
-        testCudaCorrectSubtraction();
-        testCudaSharedBackgroundAcrossALines();
-        testCudaNegativeOutput();
-        testCudaErrorPaths();
-        std::printf("CUDA device tests ran\n");
-    } else {
-        std::printf("note: CUDA unavailable, device tests skipped "
-                    "(validation and unavailable-behavior tests ran)\n");
-    }
+    testCudaCorrectSubtraction();
+    testCudaSharedBackgroundAcrossALines();
+    testCudaNegativeOutput();
+    testCudaErrorPaths();
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);

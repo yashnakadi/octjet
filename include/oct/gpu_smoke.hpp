@@ -5,17 +5,13 @@
 namespace oct {
 
 struct SmokeResult {
-    bool ok = false;        // computation produced the expected values
-    bool used_cuda = false; // ran on a CUDA device (false on CPU fallback)
-    std::string detail;     // device name, or error text when !ok
+    bool ok = false;    // computation produced the expected values
+    std::string detail; // device name, or error text when !ok
 };
 
-// Adds two small vectors and verifies the result — on the GPU when built
-// with CUDA and a device is present, on the CPU otherwise. Exists only to
-// prove the toolchain and runtime work end to end.
+// Adds two small vectors on the GPU and verifies the result. Exists only to
+// prove the CUDA toolchain and runtime work end to end. Fails (ok == false)
+// when no CUDA device is usable.
 SmokeResult run_smoke_test();
-
-// True when the library was compiled with the CUDA toolchain.
-bool built_with_cuda();
 
 } // namespace oct

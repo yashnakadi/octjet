@@ -1,7 +1,9 @@
 #pragma once
 
+#include "oct/device_frame_buffer.hpp"
 #include "oct/processing_error.hpp"
 #include "oct/raw_frame.hpp"
+#include "oct/cuda_helpers.hpp"
 
 #include <cstddef>
 #include <memory>
@@ -27,43 +29,40 @@ public:
 };
 
 // Validates one background-subtraction call: the background size must equal
-// dims.spectralSamples and output must be a non-null buffer of exactly
-// dims.sampleCount() floats. Throws ProcessingError (or FrameError for
-// invalid dimensions).
-void validateBackgroundSubtraction(const FrameDimensions& dims,
-                                   const BackgroundSpectrum& background,
-                                   const float* output,
-                                   std::size_t outputCount);
-
-// True when the engine was built with CUDA and a usable device is present.
-bool cudaProcessingAvailable();
+// dims.spectralSamples. Throws ProcessingError (or FrameError for invalid
+// dimensions).
+void validateBackgroundSubtraction(const FrameDimensions& dims, const BackgroundSpectrum& background);
 
 // CUDA background subtraction. For every sample:
-//   output[aLine * spectralSamples + k] =
-//       static_cast<float>(raw[aLine * spectralSamples + k]) - background[k];
-// Device buffers are preallocated at construction for frames of exactly
-// `dims`; subtract() rejects any other dimensions and performs no per-frame
-// allocation. There is no CPU fallback: on non-CUDA builds or when no device
-// is usable, construction throws ProcessingError.
+// output[aLine * spectralSamples + k] = static_cast<float>(raw[aLine * spectralSamples + k]) - background[k];
+// The result is written into a device-resident DeviceFrameBuffer.
+// The class directly owns its preallocated CUDA device buffers (no PImpl),
+// which is why this header depends on oct/cuda_helpers.hpp and, through it,
+// on <cuda_runtime.h>. Buffers are preallocated at construction for frames
+// of exactly `dims`; subtract() rejects any other dimensions and performs no
+// per-frame allocation. The class is intentionally non-copyable and
+// non-movable because it owns raw device allocations. Construction does not
+// probe device availability separately: CUDA failures (including a missing
+// usable device) surface as ProcessingError from the checked cudaMalloc
+// calls.
 class CudaBackgroundSubtractor {
 private:
-    struct Impl;
-    std::unique_ptr<Impl> impl_;
+    FrameDimensions dims_;
+    std::size_t sampleCount_;
+    cuda_helpers::DeviceBuffer dRaw_;
+    cuda_helpers::DeviceBuffer dBackground_;
 
 public:
     explicit CudaBackgroundSubtractor(FrameDimensions dims);
     ~CudaBackgroundSubtractor();
-    CudaBackgroundSubtractor(CudaBackgroundSubtractor&&) noexcept;
-    CudaBackgroundSubtractor& operator=(CudaBackgroundSubtractor&&) noexcept;
+    CudaBackgroundSubtractor(CudaBackgroundSubtractor&&) = delete;
+    CudaBackgroundSubtractor& operator=(CudaBackgroundSubtractor&&) = delete;
     CudaBackgroundSubtractor(const CudaBackgroundSubtractor&) = delete;
     CudaBackgroundSubtractor& operator=(const CudaBackgroundSubtractor&) = delete;
 
-    // The caller owns `output` (exactly frame sampleCount() floats). Throws
-    // ProcessingError on validation failure or any CUDA error.
-    void subtract(const RawFrameView& frame,
-                  const BackgroundSpectrum& background,
-                  float* output,
-                  std::size_t outputCount);
+    // The output buffer dimensions must equal the frame dimensions.
+    // Throws ProcessingError on validation failure or any CUDA error.
+    void subtract(const RawFrameView& frame, const BackgroundSpectrum& background, DeviceFrameBuffer& output);
 };
 
 } // namespace oct

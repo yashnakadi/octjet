@@ -14,31 +14,16 @@ __global__ void addKernel(const float* a, const float* b, float* out, int n) {
     }
 }
 
-SmokeResult cpuFallback(const char* reason) {
-    SmokeResult result;
-    result.used_cuda = false;
-    result.detail = reason;
-
-    constexpr int n = 1024;
-    result.ok = true;
-    for (int i = 0; i < n; ++i) {
-        const float sum = static_cast<float>(i) + static_cast<float>(2 * i);
-        if (sum != static_cast<float>(3 * i)) {
-            result.ok = false;
-            break;
-        }
-    }
-    return result;
-}
-
 } // namespace
 
-bool built_with_cuda() { return true; }
-
 SmokeResult run_smoke_test() {
+    SmokeResult result;
+
     int deviceCount = 0;
     if (cudaGetDeviceCount(&deviceCount) != cudaSuccess || deviceCount == 0) {
-        return cpuFallback("no CUDA device available; ran on CPU");
+        result.ok = false;
+        result.detail = "no usable CUDA device";
+        return result;
     }
 
     constexpr int n = 1024;
@@ -47,9 +32,6 @@ SmokeResult run_smoke_test() {
         a[i] = static_cast<float>(i);
         b[i] = static_cast<float>(2 * i);
     }
-
-    SmokeResult result;
-    result.used_cuda = true;
 
     float* dA = nullptr;
     float* dB = nullptr;

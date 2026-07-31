@@ -5,21 +5,26 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# CUDA is required on the Jetson target but absent on macOS/x86 dev machines,
-# so detect it instead of demanding it.
+# CUDA is required: oct-engine targets the NVIDIA Jetson AGX Orin only.
 include(CheckLanguage)
 check_language(CUDA)
-if(CMAKE_CUDA_COMPILER)
-  enable_language(CUDA)
-  set(CMAKE_CUDA_STANDARD 17)
-  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(CMAKE_CUDA_ARCHITECTURES 87) # Jetson AGX Orin
-  endif()
-  message(STATUS "CUDA enabled: ${CMAKE_CUDA_COMPILER}")
-else()
-  message(STATUS "CUDA compiler not found: building CPU-only")
+if(NOT CMAKE_CUDA_COMPILER)
+  message(FATAL_ERROR
+    "oct-engine requires the CUDA toolchain and targets the NVIDIA Jetson "
+    "AGX Orin. No CUDA compiler was found; install the JetPack CUDA toolkit "
+    "or set CMAKE_CUDA_COMPILER to the nvcc path.")
 endif()
+enable_language(CUDA)
+set(CMAKE_CUDA_STANDARD 17)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+  set(CMAKE_CUDA_ARCHITECTURES 87) # Jetson AGX Orin
+endif()
+
+# Host C++ translation units include public headers that need
+# <cuda_runtime.h> (via oct/cuda_helpers.hpp), so the toolkit include
+# directories must reach ordinary CXX compiles as well.
+find_package(CUDAToolkit REQUIRED)
 
 add_library(oct_warnings INTERFACE)
 target_compile_options(oct_warnings INTERFACE
@@ -31,22 +36,16 @@ add_library(oct_core STATIC
   src/acquisition/file_frame_source.cpp
   src/common/raw_frame.cpp
   src/processing/background_subtraction.cpp
+  src/processing/spectral_window.cpp
+  src/processing/gpu_smoke.cu
+  src/processing/background_subtraction_cuda.cu
+  src/processing/device_frame_buffer_cuda.cu
+  src/processing/spectral_window_cuda.cu
 )
 target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(oct_core PRIVATE oct_warnings)
-
-if(CMAKE_CUDA_COMPILER)
-  target_sources(oct_core PRIVATE
-    src/processing/gpu_smoke.cu
-    src/processing/background_subtraction_cuda.cu
-  )
-  target_compile_definitions(oct_core PUBLIC OCT_HAS_CUDA=1)
-else()
-  target_sources(oct_core PRIVATE
-    src/processing/gpu_smoke_cpu.cpp
-    src/processing/background_subtraction_nocuda.cpp
-  )
-endif()
+# CUDA::cudart is PUBLIC so its include directories propagate to every
+# consumer of the public headers (tests, oct_cli).
+target_link_libraries(oct_core PUBLIC CUDA::cudart PRIVATE oct_warnings)
 
 add_executable(oct_cli apps/oct_cli.cpp)
 target_link_libraries(oct_cli PRIVATE oct_core oct_warnings)
@@ -64,3 +63,7 @@ add_test(NAME frame_loading COMMAND oct_frame_test)
 add_executable(oct_background_test tests/test_background_subtraction.cpp)
 target_link_libraries(oct_background_test PRIVATE oct_core oct_warnings)
 add_test(NAME background_subtraction COMMAND oct_background_test)
+
+add_executable(oct_window_test tests/test_spectral_window.cpp)
+target_link_libraries(oct_window_test PRIVATE oct_core oct_warnings)
+add_test(NAME spectral_window COMMAND oct_window_test)
