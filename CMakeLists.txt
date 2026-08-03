@@ -36,10 +36,13 @@ add_library(oct_core STATIC
   src/acquisition/file_frame_source.cpp
   src/common/raw_frame.cpp
   src/processing/background_subtraction.cpp
+  src/processing/k_linearization.cpp
   src/processing/spectral_window.cpp
+  src/storage/calibration_csv.cpp
   src/processing/gpu_smoke.cu
   src/processing/background_subtraction_cuda.cu
   src/processing/device_frame_buffer_cuda.cu
+  src/processing/k_linearization_cuda.cu
   src/processing/spectral_window_cuda.cu
 )
 target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -67,3 +70,17 @@ add_test(NAME background_subtraction COMMAND oct_background_test)
 add_executable(oct_window_test tests/test_spectral_window.cpp)
 target_link_libraries(oct_window_test PRIVATE oct_core oct_warnings)
 add_test(NAME spectral_window COMMAND oct_window_test)
+
+# The calibration tests read the CSV file shipped in calibration/, so they
+# need the source-tree path.
+add_executable(oct_calibration_test tests/test_calibration_csv.cpp)
+target_link_libraries(oct_calibration_test PRIVATE oct_core oct_warnings)
+target_compile_definitions(oct_calibration_test
+  PRIVATE OCT_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/calibration")
+add_test(NAME calibration_csv COMMAND oct_calibration_test)
+
+add_executable(oct_klinearization_test tests/test_k_linearization.cpp)
+target_link_libraries(oct_klinearization_test PRIVATE oct_core oct_warnings)
+target_compile_definitions(oct_klinearization_test
+  PRIVATE OCT_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/calibration")
+add_test(NAME k_linearization COMMAND oct_klinearization_test)
