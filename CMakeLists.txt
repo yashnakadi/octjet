@@ -42,13 +42,18 @@ add_library(oct_core STATIC
   src/processing/gpu_smoke.cu
   src/processing/background_subtraction_cuda.cu
   src/processing/device_frame_buffer_cuda.cu
+  src/processing/device_complex_frame_buffer_cuda.cu
   src/processing/k_linearization_cuda.cu
   src/processing/spectral_window_cuda.cu
+  src/processing/real_to_complex_cuda.cu
+  src/processing/batched_fft_cuda.cu
 )
 target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-# CUDA::cudart is PUBLIC so its include directories propagate to every
-# consumer of the public headers (tests, oct_cli).
-target_link_libraries(oct_core PUBLIC CUDA::cudart PRIVATE oct_warnings)
+# CUDA::cudart and CUDA::cufft are PUBLIC so their include directories
+# propagate to every consumer of the public headers (tests, oct_cli).
+# <cufft.h> is needed publicly because DeviceComplexFrameBuffer exposes
+# cufftComplex and CudaBatchedComplexFft owns a cufftHandle.
+target_link_libraries(oct_core PUBLIC CUDA::cudart CUDA::cufft PRIVATE oct_warnings)
 
 add_executable(oct_cli apps/oct_cli.cpp)
 target_link_libraries(oct_cli PRIVATE oct_core oct_warnings)
@@ -84,3 +89,11 @@ target_link_libraries(oct_klinearization_test PRIVATE oct_core oct_warnings)
 target_compile_definitions(oct_klinearization_test
   PRIVATE OCT_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/calibration")
 add_test(NAME k_linearization COMMAND oct_klinearization_test)
+
+add_executable(oct_real_to_complex_test tests/test_real_to_complex.cpp)
+target_link_libraries(oct_real_to_complex_test PRIVATE oct_core oct_warnings)
+add_test(NAME real_to_complex COMMAND oct_real_to_complex_test)
+
+add_executable(oct_fft_test tests/test_batched_fft.cpp)
+target_link_libraries(oct_fft_test PRIVATE oct_core oct_warnings)
+add_test(NAME batched_fft COMMAND oct_fft_test)

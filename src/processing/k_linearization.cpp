@@ -202,7 +202,7 @@ InterpolationMap buildInterpolationMap(const std::vector<double>& measuredPhase,
 
     const std::size_t sampleCount = measuredPhase.size();
 
-    // Step 1: OCTSharp-style one-based pixel positions 1..N.
+    // Step 1: one-based pixel positions.
     std::vector<double> pixelPosition(sampleCount, 0.0);
     for (std::size_t i = 0; i < sampleCount; i++) {
         pixelPosition[i] = static_cast<double>(i) + 1.0;
