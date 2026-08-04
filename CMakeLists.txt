@@ -47,6 +47,8 @@ add_library(oct_core STATIC
   src/processing/spectral_window_cuda.cu
   src/processing/real_to_complex_cuda.cu
   src/processing/batched_fft_cuda.cu
+  src/processing/device_image_buffer_cuda.cu
+  src/processing/image_formation_cuda.cu
 )
 target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # CUDA::cudart and CUDA::cufft are PUBLIC so their include directories
@@ -97,3 +99,7 @@ add_test(NAME real_to_complex COMMAND oct_real_to_complex_test)
 add_executable(oct_fft_test tests/test_batched_fft.cpp)
 target_link_libraries(oct_fft_test PRIVATE oct_core oct_warnings)
 add_test(NAME batched_fft COMMAND oct_fft_test)
+
+add_executable(oct_image_formation_test tests/test_image_formation.cpp)
+target_link_libraries(oct_image_formation_test PRIVATE oct_core oct_warnings)
+add_test(NAME image_formation COMMAND oct_image_formation_test)

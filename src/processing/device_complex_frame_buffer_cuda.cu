@@ -37,6 +37,22 @@ DeviceComplexFrameBuffer::DeviceComplexFrameBuffer(FrameDimensions dims)
 
 DeviceComplexFrameBuffer::~DeviceComplexFrameBuffer() = default;
 
+void DeviceComplexFrameBuffer::upload(const cufftComplex* input, std::size_t inputCount) {
+    if (input == nullptr) {
+        throw ProcessingError("input buffer must not be null");
+    }
+    if (inputCount != this->complexSampleCount_) {
+        throw ProcessingError("input buffer size does not match complex frame: expected " +
+                              std::to_string(this->complexSampleCount_) + " elements, got " +
+                              std::to_string(inputCount));
+    }
+
+    const cudaError_t errorCode = cudaMemcpy(deviceData(), input, this->complexSampleCount_ * sizeof(cufftComplex), cudaMemcpyHostToDevice);
+    if (errorCode != cudaSuccess) {
+        cuda_helpers::throwCuda(kContext, "upload", errorCode);
+    }
+}
+
 void DeviceComplexFrameBuffer::download(cufftComplex* output, std::size_t outputCount) const {
     if (output == nullptr) {
         throw ProcessingError("output buffer must not be null");

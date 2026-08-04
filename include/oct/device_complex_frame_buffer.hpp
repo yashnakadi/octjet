@@ -53,6 +53,12 @@ public:
         return static_cast<const cufftComplex*>(buffer_.get());
     }
 
+    // Copies host data into the buffer. The host buffer must be non-null and
+    // hold exactly complexSampleCount() elements. The production pipeline
+    // fills this buffer with the real-to-complex conversion stage; this entry
+    // point exists so tests can supply known complex values directly.
+    void upload(const cufftComplex* input, std::size_t inputCount);
+
     // Copies the whole buffer back to the host. The host buffer must be
     // non-null and hold exactly complexSampleCount() elements. Provided so
     // tests can inspect the transformed data.
