@@ -36,14 +36,21 @@ FrameDimensions validateSpectralWindowerDimensions(FrameDimensions dims) {
 
 } // namespace
 
-CudaSpectralWindower::CudaSpectralWindower(FrameDimensions dims)
+CudaSpectralWindower::CudaSpectralWindower(FrameDimensions dims, const SpectralWindow& window)
     : dims_(validateSpectralWindowerDimensions(dims)),
     sampleCount_(dims_.sampleCount()),
-    dWindow_(kContext, dims_.spectralSamples * sizeof(float)) {}
+    dWindow_(kContext, dims_.spectralSamples * sizeof(float)) {
+    validateSpectralWindowing(dims_, window);
+    const cudaError_t errorCode = cudaMemcpy(dWindow_.get(), window.data(),
+                                             dims_.spectralSamples * sizeof(float),
+                                             cudaMemcpyHostToDevice);
+    if (errorCode != cudaSuccess) {
+        cuda_helpers::throwCuda(kContext, "upload window", errorCode);
+    }
+}
 
-void CudaSpectralWindower::apply(DeviceFrameBuffer& data, const SpectralWindow& window) {
+void CudaSpectralWindower::apply(DeviceFrameBuffer& data) {
     const FrameDimensions dataDims = data.dimensions();
-    validateSpectralWindowing(dataDims, window);
 
     if (dataDims.spectralSamples != dims_.spectralSamples || dataDims.aLines != dims_.aLines) {
         throw ProcessingError(
@@ -52,15 +59,6 @@ void CudaSpectralWindower::apply(DeviceFrameBuffer& data, const SpectralWindow& 
             std::to_string(dataDims.aLines) + ", buffers=" +
             std::to_string(dims_.spectralSamples) + "x" +
             std::to_string(dims_.aLines));
-    }
-
-    // The window is small (one float per spectral sample), so it is
-    // re-uploaded per call rather than cached across calls.
-    cudaError_t errorCode = cudaMemcpy(dWindow_.get(), window.data(),
-                                        dims_.spectralSamples * sizeof(float),
-                                        cudaMemcpyHostToDevice);
-    if (errorCode != cudaSuccess) {
-        cuda_helpers::throwCuda(kContext, "upload window", errorCode);
     }
 
     constexpr unsigned int kThreads = 256;
@@ -72,7 +70,7 @@ void CudaSpectralWindower::apply(DeviceFrameBuffer& data, const SpectralWindow& 
         data.deviceData(),
         static_cast<const float*>(dWindow_.get()),
         sampleCount_, dims_.spectralSamples);
-    errorCode = cudaGetLastError();
+    cudaError_t errorCode = cudaGetLastError();
     if (errorCode != cudaSuccess) {
         cuda_helpers::throwCuda(kContext, "kernel launch", errorCode);
     }

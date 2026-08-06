@@ -127,8 +127,12 @@ void testWindowValidation() {
     CHECK_THROWS(oct::validateSpectralWindowing({3, 2}, window),
                  "does not match spectral samples");
 
-    // Invalid dimensions are rejected at construction on every build.
-    CHECK_THROWS(oct::CudaSpectralWindower({0, 1}), "non-zero");
+    // Invalid dimensions and a mismatched window are both rejected at
+    // construction, because the window is uploaded there.
+    const oct::SpectralWindow oneSample(std::vector<float>{1.0f});
+    CHECK_THROWS(oct::CudaSpectralWindower({0, 1}, oneSample), "non-zero");
+    CHECK_THROWS(oct::CudaSpectralWindower({4, 2}, window),
+                 "does not match spectral samples");
 }
 
 // --- CUDA behavior tests (require the Jetson/CUDA environment). ---
@@ -168,8 +172,8 @@ void testCudaCorrectWindowing() {
     oct::DeviceFrameBuffer buffer(dims);
     buffer.upload(input.data(), input.size());
 
-    oct::CudaSpectralWindower windower(dims);
-    windower.apply(buffer, window);
+    oct::CudaSpectralWindower windower(dims, window);
+    windower.apply(buffer);
 
     std::vector<float> output(input.size(),
                               std::numeric_limits<float>::quiet_NaN());
@@ -210,11 +214,11 @@ void testCudaPipelineSubtractThenWindow() {
     const oct::SpectralWindow window = oct::SpectralWindow::hann(4);
 
     oct::DeviceFrameBuffer buffer(dims);
-    oct::CudaBackgroundSubtractor subtractor(dims);
-    oct::CudaSpectralWindower windower(dims);
+    oct::CudaBackgroundSubtractor subtractor(dims, background);
+    oct::CudaSpectralWindower windower(dims, window);
 
-    subtractor.subtract(frame.view(), background, buffer);
-    windower.apply(buffer, window);
+    subtractor.subtract(frame.view(), buffer);
+    windower.apply(buffer);
 
     std::vector<float> output(buffer.sampleCount(),
                               std::numeric_limits<float>::quiet_NaN());
@@ -239,23 +243,23 @@ void testCudaPipelineSubtractThenWindow() {
 
 void testCudaErrorPaths() {
     const oct::FrameDimensions dims{4, 2};
-    oct::CudaSpectralWindower windower(dims);
-    oct::DeviceFrameBuffer buffer(dims);
     const oct::SpectralWindow window = oct::SpectralWindow::hann(4);
+    oct::CudaSpectralWindower windower(dims, window);
+    oct::DeviceFrameBuffer buffer(dims);
 
-    // Window size not matching the frame's spectral samples.
+    // A window that does not match the frame is rejected at construction.
     const oct::SpectralWindow shortWindow(std::vector<float>{1.0f, 1.0f, 1.0f});
-    CHECK_THROWS(windower.apply(buffer, shortWindow),
+    CHECK_THROWS(oct::CudaSpectralWindower(dims, shortWindow),
                  "does not match spectral samples");
 
     // Buffer dimensions not matching the preallocated CUDA buffers.
     oct::DeviceFrameBuffer wrongBuffer({4, 3});
-    CHECK_THROWS(windower.apply(wrongBuffer, window), "do not match preallocated");
+    CHECK_THROWS(windower.apply(wrongBuffer), "do not match preallocated");
 
     // The windower still works after the rejected calls above.
     const std::vector<float> input(buffer.sampleCount(), 1.0f);
     buffer.upload(input.data(), input.size());
-    windower.apply(buffer, window);
+    windower.apply(buffer);
 }
 
 } // namespace

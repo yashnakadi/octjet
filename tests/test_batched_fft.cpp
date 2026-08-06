@@ -308,15 +308,15 @@ void testFullPipeline() {
     oct::DeviceFrameBuffer bufferB(dims);
     oct::DeviceComplexFrameBuffer bufferC(dims);
 
-    oct::CudaBackgroundSubtractor subtractor(dims);
+    oct::CudaBackgroundSubtractor subtractor(dims, background);
     oct::CudaKLinearizer linearizer(dims, map);
-    oct::CudaSpectralWindower windower(dims);
+    oct::CudaSpectralWindower windower(dims, window);
     oct::CudaRealToComplexConverter converter(dims);
     oct::CudaBatchedComplexFft fft(dims);
 
-    subtractor.subtract(frame.view(), background, bufferA);
+    subtractor.subtract(frame.view(), bufferA);
     linearizer.linearize(bufferA, bufferB);
-    windower.apply(bufferB, window);
+    windower.apply(bufferB);
     converter.convert(bufferB, bufferC);
     fft.execute(bufferC);
 

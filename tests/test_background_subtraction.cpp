@@ -75,8 +75,8 @@ void checkCudaSubtraction(oct::FrameDimensions dims,
     std::vector<float> output(frame.sampleCount(),
                               std::numeric_limits<float>::quiet_NaN());
 
-    oct::CudaBackgroundSubtractor subtractor(dims);
-    subtractor.subtract(frame.view(), background, deviceOutput);
+    oct::CudaBackgroundSubtractor subtractor(dims, background);
+    subtractor.subtract(frame.view(), deviceOutput);
     deviceOutput.download(output.data(), output.size());
 
     for (std::size_t i = 0; i < expected.size(); ++i) {
@@ -115,8 +115,12 @@ void testSubtractionValidation() {
     CHECK_THROWS(oct::validateBackgroundSubtraction({3, 2}, background),
                  "does not match spectral samples");
 
-    // Invalid dimensions are rejected at construction on every build.
-    CHECK_THROWS(oct::CudaBackgroundSubtractor({0, 1}), "non-zero");
+    // Invalid dimensions and a mismatched background are both rejected at
+    // construction, because the background is uploaded there.
+    const oct::BackgroundSpectrum oneSample(std::vector<float>{1.0f});
+    CHECK_THROWS(oct::CudaBackgroundSubtractor({0, 1}, oneSample), "non-zero");
+    CHECK_THROWS(oct::CudaBackgroundSubtractor({4, 2}, background),
+                 "does not match spectral samples");
     CHECK_THROWS(oct::DeviceFrameBuffer({0, 1}), "non-zero");
 }
 
@@ -154,29 +158,23 @@ void testCudaNegativeOutput() {
 
 void testCudaErrorPaths() {
     const oct::FrameDimensions dims{4, 2};
-    oct::CudaBackgroundSubtractor subtractor(dims);
+    const oct::BackgroundSpectrum background(std::vector<float>(4, 0.0f));
+    oct::CudaBackgroundSubtractor subtractor(dims, background);
     const oct::RawFrame frame(dims, std::vector<std::uint16_t>(8, 1));
     oct::DeviceFrameBuffer deviceOutput(dims);
 
-    // Background size mismatch through the real subtract path.
-    const oct::BackgroundSpectrum shortBackground(std::vector<float>{1.0f, 2.0f, 3.0f});
-    CHECK_THROWS(subtractor.subtract(frame.view(), shortBackground, deviceOutput),
-                 "does not match spectral samples");
-
-    const oct::BackgroundSpectrum background(std::vector<float>(4, 0.0f));
-
     // Frame dimensions not matching the preallocated device buffers.
     const oct::RawFrame otherFrame({4, 3}, std::vector<std::uint16_t>(12, 0));
-    CHECK_THROWS(subtractor.subtract(otherFrame.view(), background, deviceOutput),
+    CHECK_THROWS(subtractor.subtract(otherFrame.view(), deviceOutput),
                  "do not match preallocated");
 
     // Output device buffer dimensions not matching the subtractor.
     oct::DeviceFrameBuffer wrongOutput({4, 3});
-    CHECK_THROWS(subtractor.subtract(frame.view(), background, wrongOutput),
+    CHECK_THROWS(subtractor.subtract(frame.view(), wrongOutput),
                  "output device buffer dimensions do not match");
 
     // A matching output buffer still works after the rejected calls above.
-    subtractor.subtract(frame.view(), background, deviceOutput);
+    subtractor.subtract(frame.view(), deviceOutput);
 }
 
 } // namespace

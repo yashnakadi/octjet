@@ -358,13 +358,13 @@ void testCudaFullPipeline() {
     oct::DeviceFrameBuffer subtracted(dims);
     oct::DeviceFrameBuffer linearized(dims);
 
-    oct::CudaBackgroundSubtractor subtractor(dims);
+    oct::CudaBackgroundSubtractor subtractor(dims, background);
     oct::CudaKLinearizer linearizer(dims, map);
-    oct::CudaSpectralWindower windower(dims);
+    oct::CudaSpectralWindower windower(dims, window);
 
-    subtractor.subtract(frame.view(), background, subtracted);
+    subtractor.subtract(frame.view(), subtracted);
     linearizer.linearize(subtracted, linearized);
-    windower.apply(linearized, window);
+    windower.apply(linearized);
 
     std::vector<float> output(linearized.sampleCount(),
                               std::numeric_limits<float>::quiet_NaN());

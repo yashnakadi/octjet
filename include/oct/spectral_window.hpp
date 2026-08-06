@@ -50,7 +50,7 @@ private:
     cuda_helpers::DeviceBuffer dWindow_;
 
 public:
-    explicit CudaSpectralWindower(FrameDimensions dims);
+    CudaSpectralWindower(FrameDimensions dims, const SpectralWindow& window);
     ~CudaSpectralWindower();
     CudaSpectralWindower(CudaSpectralWindower&&) = delete;
     CudaSpectralWindower& operator=(CudaSpectralWindower&&) = delete;
@@ -59,7 +59,7 @@ public:
 
     // Multiplies the device-resident frame by the window, in place. Throws
     // ProcessingError on validation failure or any CUDA error.
-    void apply(DeviceFrameBuffer& data, const SpectralWindow& window);
+    void apply(DeviceFrameBuffer& data);
 };
 
 } // namespace oct

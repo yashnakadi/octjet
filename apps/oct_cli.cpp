@@ -1,6 +1,12 @@
+#include "oct/background_file.hpp"
+#include "oct/calibration_csv.hpp"
 #include "oct/file_frame_source.hpp"
 #include "oct/gpu_smoke.hpp"
+#include "oct/image_writer.hpp"
+#include "oct/k_linearization.hpp"
+#include "oct/oct_pipeline.hpp"
 #include "oct/raw_frame.hpp"
+#include "oct/spectral_window.hpp"
 #include "oct/version.hpp"
 
 #include <cerrno>
@@ -8,6 +14,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <vector>
 
 namespace {
 
@@ -18,7 +26,14 @@ void printUsage(std::FILE* out) {
                  "      Print build info and run the toolchain smoke test.\n"
                  "  oct_cli inspect <file> --spectral-samples <N> --a-lines <N>\n"
                  "      Load and validate a headerless uint16_t raw frame\n"
-                 "      (layout raw[aLine * spectralSamples + k]) and print statistics.\n");
+                 "      (layout raw[aLine * spectralSamples + k]) and print statistics.\n"
+                 "  oct_cli process <raw-file> --calibration <calibration.csv>"
+                 " --background <background.txt> \\\n"
+                 "      --spectral-samples <N> --a-lines <N> --output <image.f32>\n"
+                 "      Process one raw frame into a headerless float32 B-scan\n"
+                 "      (layout image[aLine * depthBins + depth],"
+                 " depthBins = spectralSamples / 2).\n"
+                 "      Arguments must appear in exactly this order.\n");
 }
 
 bool parseSize(const char* text, std::size_t& out) {
@@ -116,6 +131,125 @@ int runInspect(int argc, char** argv) {
     }
 }
 
+int runProcess(int argc, char** argv) {
+    /*
+    argv[0]  = "oct_cli"
+    argv[1]  = "process"
+    argv[2]  = "frame.raw"
+    argv[3]  = "--calibration"
+    argv[4]  = "calibration.csv"
+    argv[5]  = "--background"
+    argv[6]  = "background.txt"
+    argv[7]  = "--spectral-samples"
+    argv[8]  = "2048"
+    argv[9]  = "--a-lines"
+    argv[10] = "1024"
+    argv[11] = "--output"
+    argv[12] = "image.f32"
+    */
+
+    if (argc != 13) {
+        std::fprintf(stderr, "error: invalid arguments\n");
+        printUsage(stderr);
+        return 2;
+    }
+
+    const char* rawPath = argv[2];
+
+    if (std::strcmp(argv[3], "--calibration") != 0) {
+        std::fprintf(stderr, "error: expected --calibration\n");
+        return 2;
+    }
+    const char* calibrationPath = argv[4];
+
+    if (std::strcmp(argv[5], "--background") != 0) {
+        std::fprintf(stderr, "error: expected --background\n");
+        return 2;
+    }
+    const char* backgroundPath = argv[6];
+
+    if (std::strcmp(argv[7], "--spectral-samples") != 0) {
+        std::fprintf(stderr, "error: expected --spectral-samples\n");
+        return 2;
+    }
+    std::size_t spectralSamples = 0;
+    if (!parseSize(argv[8], spectralSamples)) {
+        std::fprintf(stderr, "error: invalid --spectral-samples value '%s'\n", argv[8]);
+        return 2;
+    }
+
+    if (std::strcmp(argv[9], "--a-lines") != 0) {
+        std::fprintf(stderr, "error: expected --a-lines\n");
+        return 2;
+    }
+    std::size_t aLines = 0;
+    if (!parseSize(argv[10], aLines)) {
+        std::fprintf(stderr, "error: invalid --a-lines value '%s'\n", argv[10]);
+        return 2;
+    }
+
+    if (std::strcmp(argv[11], "--output") != 0) {
+        std::fprintf(stderr, "error: expected --output\n");
+        return 2;
+    }
+    const char* outputPath = argv[12];
+
+    try {
+        const oct::FrameDimensions dims{spectralSamples, aLines};
+
+        // Initialization happens once, before any frame is processed.
+        const oct::FileFrameSource source(rawPath, dims);
+        const oct::RawFrame frame = source.readFrame();
+
+        const std::vector<double> phase = oct::readCalibrationCsv(calibrationPath, spectralSamples);
+        const oct::InterpolationMap interpolationMap = oct::buildInterpolationMap(phase);
+
+        const oct::BackgroundSpectrum background = oct::readBackgroundFile(backgroundPath, spectralSamples);
+
+        const oct::SpectralWindow window = oct::SpectralWindow::hann(spectralSamples);
+
+        oct::CudaOctPipeline pipeline(dims, background, interpolationMap, window);
+
+        std::vector<float> image(pipeline.imageSampleCount(), 0.0f);
+        pipeline.process(frame.view(), image.data(), image.size());
+
+        oct::writeFloatImage(outputPath, image.data(), image.size());
+
+        // Summary statistics come from the downloaded image.
+        float minimumDb = image[0];
+        float maximumDb = image[0];
+        double sumDb = 0.0;
+        for (std::size_t i = 0; i < image.size(); i++) {
+            if (image[i] < minimumDb) {
+                minimumDb = image[i];
+            }
+            if (image[i] > maximumDb) {
+                maximumDb = image[i];
+            }
+            sumDb += static_cast<double>(image[i]);
+        }
+        const double meanDb = sumDb / static_cast<double>(image.size());
+
+        std::printf("input: %s\n", rawPath);
+        std::printf("calibration: %s\n", calibrationPath);
+        std::printf("background: %s\n", backgroundPath);
+        std::printf("output: %s\n", outputPath);
+        std::printf("spectral samples: %zu\n", spectralSamples);
+        std::printf("a-lines: %zu\n", aLines);
+        std::printf("depth bins: %zu\n", pipeline.depthBins());
+        std::printf("input bytes: %zu\n", source.expectedByteCount());
+        std::printf("output floats: %zu\n", image.size());
+        std::printf("output bytes: %zu\n", image.size() * sizeof(float));
+        std::printf("min dB: %.3f\n", static_cast<double>(minimumDb));
+        std::printf("max dB: %.3f\n", static_cast<double>(maximumDb));
+        std::printf("mean dB: %.3f\n", meanDb);
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -124,6 +258,9 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(argv[1], "inspect") == 0) {
         return runInspect(argc, argv);
+    }
+    if (std::strcmp(argv[1], "process") == 0) {
+        return runProcess(argc, argv);
     }
     if (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0) {
         printUsage(stdout);

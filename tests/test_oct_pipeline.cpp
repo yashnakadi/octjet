@@ -1,0 +1,335 @@
+#include "oct/background_subtraction.hpp"
+#include "oct/k_linearization.hpp"
+#include "oct/oct_pipeline.hpp"
+#include "oct/processing_error.hpp"
+#include "oct/raw_frame.hpp"
+#include "oct/spectral_window.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+// The pipeline owns every stage and buffer directly and is intentionally
+// non-copyable and non-movable.
+static_assert(!std::is_copy_constructible_v<oct::CudaOctPipeline>,
+              "CudaOctPipeline must not be copy-constructible");
+static_assert(!std::is_copy_assignable_v<oct::CudaOctPipeline>,
+              "CudaOctPipeline must not be copy-assignable");
+static_assert(!std::is_move_constructible_v<oct::CudaOctPipeline>,
+              "CudaOctPipeline must not be move-constructible");
+static_assert(!std::is_move_assignable_v<oct::CudaOctPipeline>,
+              "CudaOctPipeline must not be move-assignable");
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                        \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
+            ++g_failures;                                                  \
+        }                                                                  \
+    } while (0)
+
+template <typename Fn>
+void checkThrowsContaining(Fn&& fn, const char* needle, int line) {
+    try {
+        fn();
+        std::printf("FAIL %s:%d: expected exception containing '%s', nothing thrown\n",
+                    __FILE__, line, needle);
+        ++g_failures;
+    } catch (const std::exception& e) {
+        if (std::string(e.what()).find(needle) == std::string::npos) {
+            std::printf("FAIL %s:%d: message '%s' does not contain '%s'\n",
+                        __FILE__, line, e.what(), needle);
+            ++g_failures;
+        }
+    }
+}
+
+#define CHECK_THROWS(expr, needle) \
+    checkThrowsContaining([&] { (void)(expr); }, needle, __LINE__)
+
+void checkClose(double actual, double expected, double tolerance,
+                const char* what, std::size_t index, int line) {
+    if (!(std::fabs(actual - expected) <= tolerance)) {
+        std::printf("FAIL %s:%d: %s[%zu] = %.6f, expected %.6f (tolerance %.6f)\n",
+                    __FILE__, line, what, index, actual, expected, tolerance);
+        ++g_failures;
+    }
+}
+
+// The fixed configuration shared by the tests below.
+constexpr std::size_t kSpectralSamples = 8;
+constexpr std::size_t kDepthBins = kSpectralSamples / 2;
+constexpr std::size_t kALines = 2;
+
+oct::FrameDimensions testDimensions() {
+    return oct::FrameDimensions{kSpectralSamples, kALines};
+}
+
+oct::BackgroundSpectrum testBackground() {
+    return oct::BackgroundSpectrum(
+        std::vector<float>{10.0f, 20.0f, 30.0f, 40.0f, 50.0f, 60.0f, 70.0f, 80.0f});
+}
+
+oct::InterpolationMap testMap() {
+    return oct::InterpolationMap({0u, 0u, 1u, 2u, 3u, 4u, 5u, 6u},
+                                 {0.0f, 0.5f, 0.25f, 0.75f, 0.5f, 0.5f, 0.25f, 1.0f});
+}
+
+// GPU-dependent tests are skipped cleanly when no device is usable.
+bool cudaDeviceUsable() {
+    try {
+        const oct::CudaOctPipeline probe(testDimensions(), testBackground(), testMap(),
+                                         oct::SpectralWindow::hann(kSpectralSamples));
+        (void)probe.imageSampleCount();
+        return true;
+    } catch (const oct::ProcessingError&) {
+        return false;
+    }
+}
+
+// Reference forward DFT, unnormalized, matching cuFFT's CUFFT_FORWARD sign.
+void referenceDft(const std::vector<double>& input,
+                  std::vector<double>& outputReal, std::vector<double>& outputImag) {
+    const std::size_t n = input.size();
+    outputReal.assign(n, 0.0);
+    outputImag.assign(n, 0.0);
+
+    const double twoPi = 6.283185307179586476925286766559;
+    for (std::size_t m = 0; m < n; m++) {
+        double sumReal = 0.0;
+        double sumImag = 0.0;
+        for (std::size_t k = 0; k < n; k++) {
+            const double angle = -twoPi * static_cast<double>(m) * static_cast<double>(k) /
+                                 static_cast<double>(n);
+            sumReal += input[k] * std::cos(angle);
+            sumImag += input[k] * std::sin(angle);
+        }
+        outputReal[m] = sumReal;
+        outputImag[m] = sumImag;
+    }
+}
+
+// Full CPU mirror of the pipeline, implemented only here in test code.
+std::vector<double> referencePipeline(const oct::RawFrame& frame,
+                                      const oct::BackgroundSpectrum& background,
+                                      const oct::InterpolationMap& map,
+                                      const oct::SpectralWindow& window) {
+    std::vector<double> image(kALines * kDepthBins, 0.0);
+
+    for (std::size_t aLine = 0; aLine < kALines; aLine++) {
+        std::vector<float> subtracted(kSpectralSamples, 0.0f);
+        for (std::size_t k = 0; k < kSpectralSamples; k++) {
+            subtracted[k] = static_cast<float>(frame.sample(aLine, k)) - background.value(k);
+        }
+
+        std::vector<double> windowed(kSpectralSamples, 0.0);
+        for (std::size_t k = 0; k < kSpectralSamples; k++) {
+            const std::size_t left = map.leftIndex(k);
+            const float weight = map.weight(k);
+            const float linearized =
+                subtracted[left] * (1.0f - weight) + subtracted[left + 1] * weight;
+            windowed[k] = static_cast<double>(linearized * window.value(k));
+        }
+
+        std::vector<double> real;
+        std::vector<double> imag;
+        referenceDft(windowed, real, imag);
+
+        for (std::size_t depth = 0; depth < kDepthBins; depth++) {
+            const double magnitude =
+                std::sqrt(real[depth] * real[depth] + imag[depth] * imag[depth]);
+            const double safeMagnitude =
+                magnitude > oct::kDefaultMagnitudeEpsilon
+                    ? magnitude
+                    : static_cast<double>(oct::kDefaultMagnitudeEpsilon);
+            image[aLine * kDepthBins + depth] = 20.0 * std::log10(safeMagnitude);
+        }
+    }
+
+    return image;
+}
+
+// --- Validation tests that need no device -------------------------------
+
+void testConstructionValidation() {
+    // Zero dimensions are rejected before anything is allocated.
+    CHECK_THROWS(oct::CudaOctPipeline({0, 2}, testBackground(), testMap(),
+                                      oct::SpectralWindow::hann(kSpectralSamples)),
+                 "non-zero");
+
+    // A background that does not match the frame is rejected at construction.
+    const oct::BackgroundSpectrum shortBackground(std::vector<float>{1.0f, 2.0f});
+    CHECK_THROWS(oct::CudaOctPipeline(testDimensions(), shortBackground, testMap(),
+                                      oct::SpectralWindow::hann(kSpectralSamples)),
+                 "does not match spectral samples");
+
+    // So is a mismatched interpolation map.
+    const oct::InterpolationMap shortMap({0u, 0u, 1u, 2u}, {0.0f, 0.0f, 0.0f, 0.0f});
+    CHECK_THROWS(oct::CudaOctPipeline(testDimensions(), testBackground(), shortMap,
+                                      oct::SpectralWindow::hann(kSpectralSamples)),
+                 "does not match spectral samples");
+
+    // And a mismatched window.
+    CHECK_THROWS(oct::CudaOctPipeline(testDimensions(), testBackground(), testMap(),
+                                      oct::SpectralWindow::hann(4)),
+                 "does not match spectral samples");
+}
+
+// --- Construction -------------------------------------------------------
+
+void testConstruction() {
+    const oct::CudaOctPipeline pipeline(testDimensions(), testBackground(), testMap(),
+                                        oct::SpectralWindow::hann(kSpectralSamples));
+
+    CHECK(pipeline.dimensions().spectralSamples == kSpectralSamples);
+    CHECK(pipeline.dimensions().aLines == kALines);
+    CHECK(pipeline.depthBins() == kDepthBins);
+    CHECK(pipeline.imageSampleCount() == kALines * kDepthBins);
+
+    // The owned image buffer agrees with the pipeline's own geometry.
+    CHECK(pipeline.imageBuffer().depthBins() == kDepthBins);
+    CHECK(pipeline.imageBuffer().imageSampleCount() == kALines * kDepthBins);
+}
+
+// --- Per-frame validation ------------------------------------------------
+
+void testProcessValidation() {
+    oct::CudaOctPipeline pipeline(testDimensions(), testBackground(), testMap(),
+                                  oct::SpectralWindow::hann(kSpectralSamples));
+    std::vector<float> image(pipeline.imageSampleCount(), 0.0f);
+
+    // A frame with the wrong dimensions is rejected.
+    const oct::RawFrame wrongFrame({kSpectralSamples, kALines + 1},
+                                   std::vector<std::uint16_t>(kSpectralSamples * (kALines + 1), 1));
+    CHECK_THROWS(pipeline.processToDevice(wrongFrame.view()),
+                 "raw frame dimensions do not match the pipeline");
+    CHECK_THROWS(pipeline.process(wrongFrame.view(), image.data(), image.size()),
+                 "raw frame dimensions do not match the pipeline");
+
+    const oct::RawFrame frame(testDimensions(),
+                              std::vector<std::uint16_t>(kSpectralSamples * kALines, 100));
+
+    // Null and wrongly sized host destinations.
+    CHECK_THROWS(pipeline.process(frame.view(), nullptr, image.size()), "must not be null");
+    CHECK_THROWS(pipeline.process(frame.view(), image.data(), image.size() - 1),
+                 "host image buffer size does not match");
+    CHECK_THROWS(pipeline.process(frame.view(), image.data(), image.size() + 1),
+                 "host image buffer size does not match");
+}
+
+// --- Reuse ---------------------------------------------------------------
+
+void testReuseAcrossFrames() {
+    // One pipeline object, several frames: the buffers, stages, and cuFFT
+    // plan are all reused and nothing is rebuilt per frame.
+    oct::CudaOctPipeline pipeline(testDimensions(), testBackground(), testMap(),
+                                  oct::SpectralWindow::hann(kSpectralSamples));
+
+    const oct::RawFrame frameOne(testDimensions(), {100, 220, 340, 460, 580, 700, 820, 940,
+                                                    50, 90, 130, 170, 210, 250, 290, 330});
+    const oct::RawFrame frameTwo(testDimensions(), {900, 800, 700, 600, 500, 400, 300, 200,
+                                                    120, 240, 360, 480, 600, 720, 840, 960});
+
+    std::vector<float> imageOne(pipeline.imageSampleCount(), 0.0f);
+    std::vector<float> imageTwo(pipeline.imageSampleCount(), 0.0f);
+    std::vector<float> imageOneAgain(pipeline.imageSampleCount(), 0.0f);
+
+    pipeline.process(frameOne.view(), imageOne.data(), imageOne.size());
+    pipeline.process(frameTwo.view(), imageTwo.data(), imageTwo.size());
+    pipeline.process(frameOne.view(), imageOneAgain.data(), imageOneAgain.size());
+
+    // Different inputs give different outputs.
+    bool anyDifference = false;
+    for (std::size_t i = 0; i < imageOne.size(); i++) {
+        if (imageOne[i] != imageTwo[i]) {
+            anyDifference = true;
+        }
+    }
+    CHECK(anyDifference);
+
+    // Re-processing the first frame reproduces the first result exactly, so
+    // no state leaked between runs.
+    for (std::size_t i = 0; i < imageOne.size(); i++) {
+        CHECK(imageOneAgain[i] == imageOne[i]);
+    }
+}
+
+// --- Complete deterministic pipeline -------------------------------------
+
+void testFullPipelineAgainstReference() {
+    const oct::BackgroundSpectrum background = testBackground();
+    const oct::InterpolationMap map = testMap();
+    const oct::SpectralWindow window = oct::SpectralWindow::hann(kSpectralSamples);
+
+    const oct::RawFrame frame(testDimensions(), {100, 220, 340, 460, 580, 700, 820, 940,
+                                                 50, 90, 130, 170, 210, 250, 290, 330});
+
+    oct::CudaOctPipeline pipeline(testDimensions(), background, map, window);
+    std::vector<float> image(pipeline.imageSampleCount(),
+                             std::numeric_limits<float>::quiet_NaN());
+    pipeline.process(frame.view(), image.data(), image.size());
+
+    const std::vector<double> expected = referencePipeline(frame, background, map, window);
+    CHECK(image.size() == expected.size());
+    for (std::size_t i = 0; i < expected.size(); i++) {
+        checkClose(image[i], expected[i], 1e-3, "pipeline", i, __LINE__);
+    }
+}
+
+// processToDevice leaves the same result in the owned image buffer that
+// process() would have downloaded.
+void testProcessToDeviceMatchesProcess() {
+    oct::CudaOctPipeline pipeline(testDimensions(), testBackground(), testMap(),
+                                  oct::SpectralWindow::hann(kSpectralSamples));
+    const oct::RawFrame frame(testDimensions(), {100, 220, 340, 460, 580, 700, 820, 940,
+                                                 50, 90, 130, 170, 210, 250, 290, 330});
+
+    std::vector<float> viaProcess(pipeline.imageSampleCount(), 0.0f);
+    pipeline.process(frame.view(), viaProcess.data(), viaProcess.size());
+
+    pipeline.processToDevice(frame.view());
+    std::vector<float> viaDevice(pipeline.imageSampleCount(), 0.0f);
+    pipeline.imageBuffer().download(viaDevice.data(), viaDevice.size());
+
+    for (std::size_t i = 0; i < viaProcess.size(); i++) {
+        CHECK(viaDevice[i] == viaProcess[i]);
+    }
+}
+
+} // namespace
+
+int main() {
+    testConstructionValidation();
+
+    if (!cudaDeviceUsable()) {
+        std::printf("note: no usable CUDA device, GPU tests skipped "
+                    "(construction validation tests ran)\n");
+        if (g_failures != 0) {
+            std::printf("%d check(s) failed\n", g_failures);
+            return 1;
+        }
+        std::printf("all pipeline checks passed\n");
+        return 0;
+    }
+
+    testConstruction();
+    testProcessValidation();
+    testReuseAcrossFrames();
+    testFullPipelineAgainstReference();
+    testProcessToDeviceMatchesProcess();
+
+    if (g_failures != 0) {
+        std::printf("%d check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("all pipeline checks passed\n");
+    return 0;
+}

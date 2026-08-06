@@ -53,7 +53,7 @@ private:
     cuda_helpers::DeviceBuffer dBackground_;
 
 public:
-    explicit CudaBackgroundSubtractor(FrameDimensions dims);
+    CudaBackgroundSubtractor(FrameDimensions dims, const BackgroundSpectrum& background);
     ~CudaBackgroundSubtractor();
     CudaBackgroundSubtractor(CudaBackgroundSubtractor&&) = delete;
     CudaBackgroundSubtractor& operator=(CudaBackgroundSubtractor&&) = delete;
@@ -62,7 +62,8 @@ public:
 
     // The output buffer dimensions must equal the frame dimensions.
     // Throws ProcessingError on validation failure or any CUDA error.
-    void subtract(const RawFrameView& frame, const BackgroundSpectrum& background, DeviceFrameBuffer& output);
+    // subtract() uploads only the raw frame.
+    void subtract(const RawFrameView& frame, DeviceFrameBuffer& output);
 };
 
 } // namespace oct

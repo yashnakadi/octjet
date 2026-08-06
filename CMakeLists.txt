@@ -39,6 +39,8 @@ add_library(oct_core STATIC
   src/processing/k_linearization.cpp
   src/processing/spectral_window.cpp
   src/storage/calibration_csv.cpp
+  src/storage/background_file.cpp
+  src/storage/image_writer.cpp
   src/processing/gpu_smoke.cu
   src/processing/background_subtraction_cuda.cu
   src/processing/device_frame_buffer_cuda.cu
@@ -49,6 +51,7 @@ add_library(oct_core STATIC
   src/processing/batched_fft_cuda.cu
   src/processing/device_image_buffer_cuda.cu
   src/processing/image_formation_cuda.cu
+  src/processing/oct_pipeline_cuda.cu
 )
 target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # CUDA::cudart and CUDA::cufft are PUBLIC so their include directories
@@ -103,3 +106,15 @@ add_test(NAME batched_fft COMMAND oct_fft_test)
 add_executable(oct_image_formation_test tests/test_image_formation.cpp)
 target_link_libraries(oct_image_formation_test PRIVATE oct_core oct_warnings)
 add_test(NAME image_formation COMMAND oct_image_formation_test)
+
+add_executable(oct_pipeline_test tests/test_oct_pipeline.cpp)
+target_link_libraries(oct_pipeline_test PRIVATE oct_core oct_warnings)
+add_test(NAME oct_pipeline COMMAND oct_pipeline_test)
+
+# The CLI test runs the built oct_cli executable, so it needs its path.
+add_executable(oct_cli_process_test tests/test_cli_process.cpp)
+target_link_libraries(oct_cli_process_test PRIVATE oct_core oct_warnings)
+target_compile_definitions(oct_cli_process_test
+  PRIVATE OCT_CLI_PATH="$<TARGET_FILE:oct_cli>")
+add_dependencies(oct_cli_process_test oct_cli)
+add_test(NAME cli_process COMMAND oct_cli_process_test)

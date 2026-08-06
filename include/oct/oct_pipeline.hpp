@@ -1,0 +1,93 @@
+#pragma once
+
+#include "oct/background_subtraction.hpp"
+#include "oct/batched_fft.hpp"
+#include "oct/device_complex_frame_buffer.hpp"
+#include "oct/device_frame_buffer.hpp"
+#include "oct/device_image_buffer.hpp"
+#include "oct/image_formation.hpp"
+#include "oct/k_linearization.hpp"
+#include "oct/processing_error.hpp"
+#include "oct/raw_frame.hpp"
+#include "oct/real_to_complex.hpp"
+#include "oct/spectral_window.hpp"
+
+#include <cstddef>
+
+namespace oct {
+
+// End-to-end CUDA OCT pipeline: one raw uint16 frame in, one float B-scan
+// out, entirely on the GPU.
+//
+// Processing order:
+//   raw uint16 frame
+//     -> background subtraction        writes real buffer A
+//     -> k-linearization               reads A, writes real buffer B
+//     -> spectral windowing            modifies B in place
+//     -> real-to-complex conversion    reads B, writes the complex buffer
+//     -> batched in-place C2C FFT      transforms the complex buffer
+//     -> magnitude + half-depth + log  reads the complex buffer, writes image
+//
+// The pipeline directly owns every long-lived object: the six
+// processing stages and all four device buffers. Everything is created once
+// during construction:
+//   - all GPU buffers are allocated once
+//   - the cuFFT plan is created once, inside CudaBatchedComplexFft
+//   - the background spectrum, spectral window, and interpolation map are
+//     uploaded to the device once by their owning stages
+// Per-frame processing therefore allocates nothing, it uploads only the raw
+// frame and, in process(), downloads only the final image. No intermediate
+// buffer is ever copied back to the host.
+//
+// Output layout: image[aLine * depthBins + depth] with
+// depthBins = spectralSamples / 2. The values are logarithmic dB floats, not
+// display-ready pixels.
+class CudaOctPipeline {
+private:
+    FrameDimensions dims_;
+    std::size_t depthBins_;
+    std::size_t imageSampleCount_;
+
+    CudaBackgroundSubtractor backgroundSubtractor_;
+    CudaKLinearizer kLinearizer_;
+    CudaSpectralWindower spectralWindower_;
+    CudaRealToComplexConverter realToComplex_;
+    CudaBatchedComplexFft fft_;
+    CudaImageFormer imageFormer_;
+
+    // Reusable device buffers, allocated once.
+    DeviceFrameBuffer realBufferA_;
+    DeviceFrameBuffer realBufferB_;
+    DeviceComplexFrameBuffer complexBuffer_;
+    DeviceImageBuffer imageBuffer_;
+
+public:
+    CudaOctPipeline(FrameDimensions dims,
+                    const BackgroundSpectrum& background,
+                    const InterpolationMap& interpolationMap,
+                    const SpectralWindow& window,
+                    float magnitudeEpsilon = kDefaultMagnitudeEpsilon);
+    ~CudaOctPipeline();
+    CudaOctPipeline(CudaOctPipeline&&) = delete;
+    CudaOctPipeline& operator=(CudaOctPipeline&&) = delete;
+    CudaOctPipeline(const CudaOctPipeline&) = delete;
+    CudaOctPipeline& operator=(const CudaOctPipeline&) = delete;
+
+    FrameDimensions dimensions() const noexcept { return dims_; }
+    std::size_t depthBins() const noexcept { return depthBins_; }
+    std::size_t imageSampleCount() const noexcept { return imageSampleCount_; }
+
+    // The formed B-scan after the most recent processToDevice() or
+    // process() call. Stays resident on the GPU.
+    const DeviceImageBuffer& imageBuffer() const noexcept { return imageBuffer_; }
+
+    // Runs the whole pipeline and leaves the result in imageBuffer().
+    // The frame dimensions must match the ones given at construction.
+    void processToDevice(RawFrameView frame);
+
+    // Runs the whole pipeline and copies only the final image to the host.
+    // hostImageCount must equal aLines * (spectralSamples / 2).
+    void process(RawFrameView frame, float* hostImage, std::size_t hostImageCount);
+};
+
+} // namespace oct
