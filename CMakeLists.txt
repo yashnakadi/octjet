@@ -38,6 +38,7 @@ add_library(oct_core STATIC
   src/processing/background_subtraction.cpp
   src/processing/k_linearization.cpp
   src/processing/spectral_window.cpp
+  src/processing/dispersion.cpp
   src/storage/calibration_csv.cpp
   src/storage/background_file.cpp
   src/storage/image_writer.cpp
@@ -106,6 +107,10 @@ add_test(NAME batched_fft COMMAND oct_fft_test)
 add_executable(oct_image_formation_test tests/test_image_formation.cpp)
 target_link_libraries(oct_image_formation_test PRIVATE oct_core oct_warnings)
 add_test(NAME image_formation COMMAND oct_image_formation_test)
+
+add_executable(oct_dispersion_test tests/test_dispersion.cpp)
+target_link_libraries(oct_dispersion_test PRIVATE oct_core oct_warnings)
+add_test(NAME dispersion COMMAND oct_dispersion_test)
 
 add_executable(oct_pipeline_test tests/test_oct_pipeline.cpp)
 target_link_libraries(oct_pipeline_test PRIVATE oct_core oct_warnings)

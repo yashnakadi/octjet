@@ -8,6 +8,7 @@ CudaOctPipeline::CudaOctPipeline(FrameDimensions dims,
                                  const BackgroundSpectrum& background,
                                  const InterpolationMap& interpolationMap,
                                  const SpectralWindow& window,
+                                 DispersionCoefficients dispersion,
                                  float magnitudeEpsilon)
     : dims_(dims),
     depthBins_(0),
@@ -15,7 +16,7 @@ CudaOctPipeline::CudaOctPipeline(FrameDimensions dims,
     backgroundSubtractor_(dims, background),
     kLinearizer_(dims, interpolationMap),
     spectralWindower_(dims, window),
-    realToComplex_(dims),
+    realToComplex_(dims, dispersion),
     fft_(dims),
     imageFormer_(dims, magnitudeEpsilon),
     realBufferA_(dims),
@@ -56,8 +57,7 @@ void CudaOctPipeline::process(RawFrameView frame, float* hostImage, std::size_t 
     }
     if (hostImageCount != this->imageSampleCount_) {
         throw ProcessingError("host image buffer size does not match the pipeline: expected " +
-                              std::to_string(this->imageSampleCount_) + " floats, got " +
-                              std::to_string(hostImageCount));
+            std::to_string(this->imageSampleCount_) + " floats, got " + std::to_string(hostImageCount));
     }
 
     processToDevice(frame);

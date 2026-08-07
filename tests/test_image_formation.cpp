@@ -2,6 +2,7 @@
 #include "oct/batched_fft.hpp"
 #include "oct/device_complex_frame_buffer.hpp"
 #include "oct/device_frame_buffer.hpp"
+#include "oct/dispersion.hpp"
 #include "oct/device_image_buffer.hpp"
 #include "oct/image_formation.hpp"
 #include "oct/k_linearization.hpp"
@@ -375,7 +376,7 @@ void testFullPipeline() {
     oct::CudaBackgroundSubtractor subtractor(dims, background);
     oct::CudaKLinearizer linearizer(dims, map);
     oct::CudaSpectralWindower windower(dims, window);
-    oct::CudaRealToComplexConverter converter(dims);
+    oct::CudaRealToComplexConverter converter(dims, oct::DispersionCoefficients::none());
     oct::CudaBatchedComplexFft fft(dims);
     oct::CudaImageFormer former(dims);
 

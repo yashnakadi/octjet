@@ -2,6 +2,7 @@
 #include "oct/batched_fft.hpp"
 #include "oct/device_complex_frame_buffer.hpp"
 #include "oct/device_frame_buffer.hpp"
+#include "oct/dispersion.hpp"
 #include "oct/k_linearization.hpp"
 #include "oct/processing_error.hpp"
 #include "oct/raw_frame.hpp"
@@ -88,7 +89,7 @@ std::vector<cufftComplex> runFft(oct::FrameDimensions dims,
     oct::DeviceComplexFrameBuffer complexBuffer(dims);
     realBuffer.upload(realInput.data(), realInput.size());
 
-    oct::CudaRealToComplexConverter converter(dims);
+    oct::CudaRealToComplexConverter converter(dims, oct::DispersionCoefficients::none());
     converter.convert(realBuffer, complexBuffer);
 
     oct::CudaBatchedComplexFft fft(dims);
@@ -229,7 +230,7 @@ void testPlanReuse() {
 
     oct::DeviceFrameBuffer realBuffer(dims);
     oct::DeviceComplexFrameBuffer complexBuffer(dims);
-    oct::CudaRealToComplexConverter converter(dims);
+    oct::CudaRealToComplexConverter converter(dims, oct::DispersionCoefficients::none());
     oct::CudaBatchedComplexFft fft(dims);
 
     // Run 1: impulse -> every bin (1, 0).
@@ -311,7 +312,7 @@ void testFullPipeline() {
     oct::CudaBackgroundSubtractor subtractor(dims, background);
     oct::CudaKLinearizer linearizer(dims, map);
     oct::CudaSpectralWindower windower(dims, window);
-    oct::CudaRealToComplexConverter converter(dims);
+    oct::CudaRealToComplexConverter converter(dims, oct::DispersionCoefficients::none());
     oct::CudaBatchedComplexFft fft(dims);
 
     subtractor.subtract(frame.view(), bufferA);

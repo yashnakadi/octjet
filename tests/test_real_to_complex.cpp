@@ -1,5 +1,6 @@
 #include "oct/device_complex_frame_buffer.hpp"
 #include "oct/device_frame_buffer.hpp"
+#include "oct/dispersion.hpp"
 #include "oct/processing_error.hpp"
 #include "oct/real_to_complex.hpp"
 
@@ -79,7 +80,8 @@ bool cudaDeviceUsable() {
 void testInvalidDimensions() {
     CHECK_THROWS(oct::DeviceComplexFrameBuffer({0, 4}), "non-zero");
     CHECK_THROWS(oct::DeviceComplexFrameBuffer({4, 0}), "non-zero");
-    CHECK_THROWS(oct::CudaRealToComplexConverter({0, 4}), "non-zero");
+    CHECK_THROWS(oct::CudaRealToComplexConverter({0, 4}, oct::DispersionCoefficients::none()),
+                 "non-zero");
 }
 
 // --- Complex buffer -----------------------------------------------------
@@ -118,7 +120,7 @@ void testConversionCopiesRealValues() {
     oct::DeviceComplexFrameBuffer complexBuffer(dims);
     realBuffer.upload(input.data(), input.size());
 
-    oct::CudaRealToComplexConverter converter(dims);
+    oct::CudaRealToComplexConverter converter(dims, oct::DispersionCoefficients::none());
     converter.convert(realBuffer, complexBuffer);
 
     std::vector<cufftComplex> output(complexBuffer.complexSampleCount());
@@ -139,7 +141,7 @@ void testConversionCopiesRealValues() {
 
 void testConversionDimensionMismatch() {
     const oct::FrameDimensions dims{4, 2};
-    oct::CudaRealToComplexConverter converter(dims);
+    oct::CudaRealToComplexConverter converter(dims, oct::DispersionCoefficients::none());
 
     oct::DeviceFrameBuffer realBuffer(dims);
     oct::DeviceComplexFrameBuffer complexBuffer(dims);
@@ -156,7 +158,7 @@ void testConversionReuseAcrossFrames() {
     // One converter, several frames: no per-frame allocation, correct data
     // every time.
     const oct::FrameDimensions dims{4, 1};
-    oct::CudaRealToComplexConverter converter(dims);
+    oct::CudaRealToComplexConverter converter(dims, oct::DispersionCoefficients::none());
     oct::DeviceFrameBuffer realBuffer(dims);
     oct::DeviceComplexFrameBuffer complexBuffer(dims);
 

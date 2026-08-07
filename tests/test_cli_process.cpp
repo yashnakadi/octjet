@@ -1,4 +1,5 @@
 #include "oct/background_subtraction.hpp"
+#include "oct/dispersion.hpp"
 #include "oct/k_linearization.hpp"
 #include "oct/oct_pipeline.hpp"
 #include "oct/processing_error.hpp"
@@ -103,12 +104,15 @@ std::string quoted(const fs::path& path) {
 // Builds the full valid command with each piece substitutable.
 std::string processCommand(const fs::path& raw, const fs::path& calibration,
                            const fs::path& background, std::size_t spectralSamples,
-                           std::size_t aLines, const fs::path& output) {
+                           std::size_t aLines, const fs::path& output,
+                           const std::string& c2 = "0", const std::string& c3 = "0") {
     return "process " + quoted(raw) +
            " --calibration " + quoted(calibration) +
            " --background " + quoted(background) +
            " --spectral-samples " + std::to_string(spectralSamples) +
            " --a-lines " + std::to_string(aLines) +
+           " --c2 " + c2 +
+           " --c3 " + c3 +
            " --output " + quoted(output);
 }
 
@@ -118,7 +122,8 @@ bool cudaDeviceUsable() {
             {kSpectralSamples, kALines},
             oct::BackgroundSpectrum(backgroundValues()),
             oct::buildInterpolationMap(calibrationPhase()),
-            oct::SpectralWindow::hann(kSpectralSamples));
+            oct::SpectralWindow::hann(kSpectralSamples),
+            oct::DispersionCoefficients::none());
         (void)probe.imageSampleCount();
         return true;
     } catch (const oct::ProcessingError&) {
@@ -151,8 +156,50 @@ void testArgumentValidation(const fs::path& dir) {
         " --calibration " + quoted(calibration) +
         " --spectral-samples " + std::to_string(kSpectralSamples) +
         " --a-lines " + std::to_string(kALines) +
+        " --c2 0 --c3 0"
         " --output " + quoted(output);
     checkExit(runCli(swapped), 2, "swapped flags", __LINE__);
+
+    // --c3 before --c2 is also rejected: the order is fixed.
+    const std::string swappedCoefficients =
+        "process " + quoted(raw) +
+        " --calibration " + quoted(calibration) +
+        " --background " + quoted(background) +
+        " --spectral-samples " + std::to_string(kSpectralSamples) +
+        " --a-lines " + std::to_string(kALines) +
+        " --c3 0 --c2 0"
+        " --output " + quoted(output);
+    checkExit(runCli(swappedCoefficients), 2, "swapped c2/c3", __LINE__);
+
+    // Missing --c2 and --c3 entirely (the old pre-dispersion syntax).
+    const std::string noCoefficients =
+        "process " + quoted(raw) +
+        " --calibration " + quoted(calibration) +
+        " --background " + quoted(background) +
+        " --spectral-samples " + std::to_string(kSpectralSamples) +
+        " --a-lines " + std::to_string(kALines) +
+        " --output " + quoted(output);
+    checkExit(runCli(noCoefficients), 2, "missing c2 and c3", __LINE__);
+
+    // Non-numeric and non-finite coefficients.
+    checkExit(runCli(processCommand(raw, calibration, background, kSpectralSamples, kALines,
+                                    output, "abc", "0")),
+              2, "non-numeric c2", __LINE__);
+    checkExit(runCli(processCommand(raw, calibration, background, kSpectralSamples, kALines,
+                                    output, "0", "xyz")),
+              2, "non-numeric c3", __LINE__);
+    checkExit(runCli(processCommand(raw, calibration, background, kSpectralSamples, kALines,
+                                    output, "nan", "0")),
+              2, "NaN c2", __LINE__);
+    checkExit(runCli(processCommand(raw, calibration, background, kSpectralSamples, kALines,
+                                    output, "0", "nan")),
+              2, "NaN c3", __LINE__);
+    checkExit(runCli(processCommand(raw, calibration, background, kSpectralSamples, kALines,
+                                    output, "inf", "0")),
+              2, "infinite c2", __LINE__);
+    checkExit(runCli(processCommand(raw, calibration, background, kSpectralSamples, kALines,
+                                    output, "0", "-inf")),
+              2, "negative infinite c3", __LINE__);
 
     // Invalid numeric values.
     const std::string badSpectral =
@@ -206,7 +253,8 @@ void testValidRun(const fs::path& dir) {
     const oct::RawFrame frame(dims, rawSamples());
     oct::CudaOctPipeline pipeline(dims, oct::BackgroundSpectrum(backgroundValues()),
                                   oct::buildInterpolationMap(calibrationPhase()),
-                                  oct::SpectralWindow::hann(kSpectralSamples));
+                                  oct::SpectralWindow::hann(kSpectralSamples),
+            oct::DispersionCoefficients::none());
     std::vector<float> expected(pipeline.imageSampleCount(), 0.0f);
     pipeline.process(frame.view(), expected.data(), expected.size());
 
@@ -215,6 +263,66 @@ void testValidRun(const fs::path& dir) {
         if (fromFile[i] != expected[i]) {
             std::printf("FAIL %s:%d: output[%zu] = %f, expected %f\n",
                         __FILE__, __LINE__, i, static_cast<double>(fromFile[i]),
+                        static_cast<double>(expected[i]));
+            ++g_failures;
+            break;
+        }
+    }
+}
+
+void testNonzeroDispersionRun(const fs::path& dir) {
+    const fs::path raw = dir / "frame.raw";
+    const fs::path calibration = dir / "calibration.csv";
+    const fs::path background = dir / "background.txt";
+    const fs::path zeroOutput = dir / "disp_zero.f32";
+    const fs::path dispOutput = dir / "disp_nonzero.f32";
+
+    checkExit(runCli(processCommand(raw, calibration, background, kSpectralSamples, kALines,
+                                    zeroOutput, "0", "0")),
+              0, "zero dispersion run", __LINE__);
+    checkExit(runCli(processCommand(raw, calibration, background, kSpectralSamples, kALines,
+                                    dispOutput, "2.5", "-1.25")),
+              0, "nonzero dispersion run", __LINE__);
+
+    const std::uintmax_t expectedBytes = kALines * kDepthBins * sizeof(float);
+    CHECK(fs::file_size(zeroOutput) == expectedBytes);
+    CHECK(fs::file_size(dispOutput) == expectedBytes);
+
+    const auto readImage = [&](const fs::path& path) {
+        std::vector<float> values(kALines * kDepthBins, 0.0f);
+        std::ifstream in(path, std::ios::binary);
+        in.read(reinterpret_cast<char*>(values.data()),
+                static_cast<std::streamsize>(expectedBytes));
+        return values;
+    };
+
+    const std::vector<float> zeroImage = readImage(zeroOutput);
+    const std::vector<float> dispImage = readImage(dispOutput);
+
+    // Dispersion must actually change the image.
+    bool anyDifference = false;
+    for (std::size_t i = 0; i < zeroImage.size(); i++) {
+        if (zeroImage[i] != dispImage[i]) {
+            anyDifference = true;
+        }
+    }
+    CHECK(anyDifference);
+
+    // And the nonzero run must match the pipeline run with the same
+    // coefficients.
+    const oct::FrameDimensions dims{kSpectralSamples, kALines};
+    const oct::RawFrame frame(dims, rawSamples());
+    oct::CudaOctPipeline pipeline(dims, oct::BackgroundSpectrum(backgroundValues()),
+                                  oct::buildInterpolationMap(calibrationPhase()),
+                                  oct::SpectralWindow::hann(kSpectralSamples),
+                                  oct::DispersionCoefficients(2.5f, -1.25f));
+    std::vector<float> expected(pipeline.imageSampleCount(), 0.0f);
+    pipeline.process(frame.view(), expected.data(), expected.size());
+
+    for (std::size_t i = 0; i < expected.size(); i++) {
+        if (dispImage[i] != expected[i]) {
+            std::printf("FAIL %s:%d: dispersion output[%zu] = %f, expected %f\n",
+                        __FILE__, __LINE__, i, static_cast<double>(dispImage[i]),
                         static_cast<double>(expected[i]));
             ++g_failures;
             break;
@@ -296,6 +404,7 @@ int main() {
     }
 
     testValidRun(dir);
+    testNonzeroDispersionRun(dir);
     testFileErrors(dir);
 
     fs::remove_all(dir);
