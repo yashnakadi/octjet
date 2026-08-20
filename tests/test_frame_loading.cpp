@@ -1,15 +1,10 @@
-#include "oct/file_frame_source.hpp"
 #include "oct/raw_frame.hpp"
 
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <limits>
 #include <string>
 #include <vector>
-
-namespace fs = std::filesystem;
 
 namespace {
 
@@ -43,29 +38,13 @@ void checkThrowsContaining(Fn&& fn, const char* needle, int line) {
 #define CHECK_THROWS(expr, needle) \
     checkThrowsContaining([&] { (void)(expr); }, needle, __LINE__)
 
-void writeSamples(const fs::path& path, const std::vector<std::uint16_t>& samples) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(samples.data()),
-              static_cast<std::streamsize>(samples.size() * sizeof(std::uint16_t)));
-}
 
-void writeBytes(const fs::path& path, std::size_t byteCount) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    const std::vector<char> zeros(byteCount, 0);
-    out.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
-}
 
-void testValidFrame(const fs::path& dir) {
+void testValidFrame() {
     const oct::FrameDimensions dims{4, 2};
     const std::vector<std::uint16_t> samples = {10, 20, 30, 40, 5, 50, 15, 25};
-    const fs::path file = dir / "valid.raw";
-    writeSamples(file, samples);
+    const oct::RawFrame frame(dims, samples);
 
-    const oct::FileFrameSource source(file, dims);
-    CHECK(source.expectedByteCount() == 16);
-    CHECK(source.fileSizeBytes() == 16);
-
-    const oct::RawFrame frame = source.readFrame();
     CHECK(frame.dimensions().spectralSamples == 4);
     CHECK(frame.dimensions().aLines == 2);
     CHECK(frame.sampleCount() == 8);
@@ -84,38 +63,14 @@ void testValidFrame(const fs::path& dir) {
     CHECK(stats.mean == 195.0 / 8.0);
 }
 
-void testMissingFile(const fs::path& dir) {
-    const oct::FileFrameSource source(dir / "does_not_exist.raw", {4, 2});
-    CHECK_THROWS(source.readFrame(), "not found");
-    CHECK_THROWS(source.fileSizeBytes(), "not found");
-}
 
-void testEmptyFile(const fs::path& dir) {
-    const fs::path file = dir / "empty.raw";
-    writeBytes(file, 0);
-    const oct::FileFrameSource source(file, {4, 2});
-    CHECK_THROWS(source.readFrame(), "empty");
-}
 
-void testTruncatedFile(const fs::path& dir) {
-    const fs::path file = dir / "truncated.raw";
-    writeBytes(file, 10); // expected 16
-    const oct::FileFrameSource source(file, {4, 2});
-    CHECK_THROWS(source.readFrame(), "truncated");
-}
 
-void testOversizedFile(const fs::path& dir) {
-    const fs::path file = dir / "oversized.raw";
-    writeBytes(file, 20); // expected 16
-    const oct::FileFrameSource source(file, {4, 2});
-    CHECK_THROWS(source.readFrame(), "larger than expected");
-}
 
-void testInvalidDimensions(const fs::path& dir) {
+void testInvalidDimensions() {
     CHECK_THROWS((oct::FrameDimensions{0, 4}.sampleCount()), "non-zero");
     CHECK_THROWS((oct::FrameDimensions{2048, 0}.sampleCount()), "non-zero");
     CHECK_THROWS((oct::FrameDimensions{0, 0}.byteCount()), "non-zero");
-    CHECK_THROWS((oct::FileFrameSource(dir / "any.raw", {0, 4})), "non-zero");
     CHECK_THROWS((oct::RawFrame::allocate({0, 1})), "non-zero");
 
     // Buffer size must match the dimensions exactly.
@@ -139,24 +94,14 @@ void testDimensionOverflow() {
 } // namespace
 
 int main() {
-    const fs::path dir = fs::temp_directory_path() / "oct-engine-frame-tests";
-    fs::remove_all(dir);
-    fs::create_directories(dir);
-
-    testValidFrame(dir);
-    testMissingFile(dir);
-    testEmptyFile(dir);
-    testTruncatedFile(dir);
-    testOversizedFile(dir);
-    testInvalidDimensions(dir);
+    testValidFrame();
+    testInvalidDimensions();
     testDimensionOverflow();
-
-    fs::remove_all(dir);
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;
     }
-    std::printf("all frame loading checks passed\n");
+    std::printf("all raw frame checks passed\n");
     return 0;
 }

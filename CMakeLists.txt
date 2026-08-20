@@ -26,6 +26,51 @@ endif()
 # directories must reach ordinary CXX compiles as well.
 find_package(CUDAToolkit REQUIRED)
 
+# BitFlow live acquisition is Jetson-only hardware support. With it OFF the
+# core library and its hardware-independent tests still build; oct_cli is not
+# built because it is now purely a live-hardware application.
+option(OCT_ENABLE_BITFLOW "Enable BitFlow live acquisition" OFF)
+
+if(OCT_ENABLE_BITFLOW)
+  if(NOT DEFINED BITFLOW_SDK_ROOT)
+    message(FATAL_ERROR
+      "OCT_ENABLE_BITFLOW=ON requires BITFLOW_SDK_ROOT, for example "
+      "-DBITFLOW_SDK_ROOT=/home/octlab/bitflow/sdk")
+  endif()
+
+  set(BITFLOW_INCLUDE_DIR
+    "${BITFLOW_SDK_ROOT}/inc")
+
+  set(BITFLOW_GPUD_INCLUDE_DIR
+    "${BITFLOW_SDK_ROOT}/src")
+
+  set(BITFLOW_CI_LIBRARY
+    "${BITFLOW_SDK_ROOT}/64b/lib/libBFciLib.a")
+
+  if(NOT EXISTS "${BITFLOW_INCLUDE_DIR}/BFciLib.h")
+    message(FATAL_ERROR
+      "BitFlow header not found: "
+      "${BITFLOW_INCLUDE_DIR}/BFciLib.h")
+  endif()
+
+  if(NOT EXISTS "${BITFLOW_GPUD_INCLUDE_DIR}/BFPCI2PCI.h")
+    message(FATAL_ERROR
+      "BitFlow GPUD header not found: "
+      "${BITFLOW_GPUD_INCLUDE_DIR}/BFPCI2PCI.h")
+  endif()
+
+  if(NOT EXISTS "${BITFLOW_CI_LIBRARY}")
+    message(FATAL_ERROR
+      "BitFlow library not found: "
+      "${BITFLOW_CI_LIBRARY}")
+  endif()
+
+  message(STATUS "BitFlow SDK root: ${BITFLOW_SDK_ROOT}")
+  message(STATUS "BitFlow include: ${BITFLOW_INCLUDE_DIR}")
+  message(STATUS "BitFlow GPUD include: ${BITFLOW_GPUD_INCLUDE_DIR}")
+  message(STATUS "BitFlow library: ${BITFLOW_CI_LIBRARY}")
+endif()
+
 add_library(oct_warnings INTERFACE)
 target_compile_options(oct_warnings INTERFACE
   $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
@@ -33,7 +78,7 @@ target_compile_options(oct_warnings INTERFACE
 )
 
 add_library(oct_core STATIC
-  src/acquisition/file_frame_source.cpp
+  src/acquisition/bitflow_geometry.cpp
   src/common/raw_frame.cpp
   src/processing/background_subtraction.cpp
   src/processing/k_linearization.cpp
@@ -61,14 +106,46 @@ target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # cufftComplex and CudaBatchedComplexFft owns a cufftHandle.
 target_link_libraries(oct_core PUBLIC CUDA::cudart CUDA::cufft PRIVATE oct_warnings)
 
-add_executable(oct_cli apps/oct_cli.cpp)
-target_link_libraries(oct_cli PRIVATE oct_core oct_warnings)
+# oct_cli is the live acquisition application, so it exists only when the
+# BitFlow SDK is available.
+if(OCT_ENABLE_BITFLOW)
+  add_library(oct_bitflow STATIC
+    src/acquisition/bitflow_frame_source.cpp
+  )
+
+  target_include_directories(oct_bitflow
+    PUBLIC
+      "${BITFLOW_INCLUDE_DIR}"
+    PRIVATE
+      "${BITFLOW_GPUD_INCLUDE_DIR}"
+  )
+
+  target_link_libraries(oct_bitflow
+    PUBLIC
+      oct_core
+      "${BITFLOW_CI_LIBRARY}"
+      CUDA::cuda_driver
+      CUDA::cudart
+    PRIVATE
+      oct_warnings
+  )
+
+  add_executable(oct_cli
+    apps/oct_cli.cpp
+  )
+
+  target_link_libraries(oct_cli
+    PRIVATE
+      oct_bitflow
+      oct_core
+      oct_warnings
+  )
+endif()
 
 enable_testing()
 add_executable(oct_smoke_test tests/test_smoke.cpp)
 target_link_libraries(oct_smoke_test PRIVATE oct_core oct_warnings)
 add_test(NAME smoke COMMAND oct_smoke_test)
-add_test(NAME cli_runs COMMAND oct_cli)
 
 add_executable(oct_frame_test tests/test_frame_loading.cpp)
 target_link_libraries(oct_frame_test PRIVATE oct_core oct_warnings)
@@ -108,6 +185,10 @@ add_executable(oct_image_formation_test tests/test_image_formation.cpp)
 target_link_libraries(oct_image_formation_test PRIVATE oct_core oct_warnings)
 add_test(NAME image_formation COMMAND oct_image_formation_test)
 
+add_executable(oct_bitflow_geometry_test tests/test_bitflow_geometry.cpp)
+target_link_libraries(oct_bitflow_geometry_test PRIVATE oct_core oct_warnings)
+add_test(NAME bitflow_geometry COMMAND oct_bitflow_geometry_test)
+
 add_executable(oct_dispersion_test tests/test_dispersion.cpp)
 target_link_libraries(oct_dispersion_test PRIVATE oct_core oct_warnings)
 add_test(NAME dispersion COMMAND oct_dispersion_test)
@@ -116,10 +197,3 @@ add_executable(oct_pipeline_test tests/test_oct_pipeline.cpp)
 target_link_libraries(oct_pipeline_test PRIVATE oct_core oct_warnings)
 add_test(NAME oct_pipeline COMMAND oct_pipeline_test)
 
-# The CLI test runs the built oct_cli executable, so it needs its path.
-add_executable(oct_cli_process_test tests/test_cli_process.cpp)
-target_link_libraries(oct_cli_process_test PRIVATE oct_core oct_warnings)
-target_compile_definitions(oct_cli_process_test
-  PRIVATE OCT_CLI_PATH="$<TARGET_FILE:oct_cli>")
-add_dependencies(oct_cli_process_test oct_cli)
-add_test(NAME cli_process COMMAND oct_cli_process_test)
