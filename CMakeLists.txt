@@ -67,6 +67,12 @@ if(OCT_ENABLE_BITFLOW)
 
   message(STATUS "BitFlow SDK root: ${BITFLOW_SDK_ROOT}")
   message(STATUS "BitFlow include: ${BITFLOW_INCLUDE_DIR}")
+  # OpenCV is used only by oct_cli for the live B-scan display. Neither
+  # oct_core nor oct_bitflow may depend on it: the processing library stays
+  # free of any display/UI dependency.
+  find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui)
+
+  message(STATUS "OpenCV version: ${OpenCV_VERSION}")
   message(STATUS "BitFlow GPUD include: ${BITFLOW_GPUD_INCLUDE_DIR}")
   message(STATUS "BitFlow library: ${BITFLOW_CI_LIBRARY}")
 endif()
@@ -139,6 +145,12 @@ if(OCT_ENABLE_BITFLOW)
       oct_bitflow
       oct_core
       oct_warnings
+      ${OpenCV_LIBS}
+  )
+
+  target_include_directories(oct_cli
+    PRIVATE
+      ${OpenCV_INCLUDE_DIRS}
   )
 endif()
 

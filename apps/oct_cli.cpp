@@ -1,6 +1,7 @@
 // oct_cli: live BitFlow Axion acquisition with CUDA OCT processing.
 // Cobra-S -> Camera Link -> BitFlow Axion -> BitFlowFrameSource
 //           -> RawFrameView -> CudaOctPipeline -> DeviceImageBuffer
+//           -> OpenCV grayscale B-scan window
 
 #include "oct/background_file.hpp"
 #include "oct/bitflow_frame_source.hpp"
@@ -13,6 +14,10 @@
 #include "oct/spectral_window.hpp"
 #include "oct/version.hpp"
 
+#include <opencv2/core.hpp>
+#include <opencv2/highgui.hpp>
+#include <opencv2/imgproc.hpp>
+
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -21,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -32,6 +38,12 @@ std::atomic<bool> g_stopRequested(false);
 extern "C" void handleInterrupt(int) {
     g_stopRequested.store(true);
 }
+
+// Fixed display range in dB. Deliberately not auto-normalized per frame so
+// brightness stays comparable between frames and between runs.
+constexpr float kDisplayMinDb = 35.0f;
+constexpr float kDisplayMaxDb = 70.0f;
+const char* const kWindowName = "OCT B-scan";
 
 void printUsage(std::FILE* out) {
     std::fprintf(out,
@@ -190,6 +202,33 @@ int main(int argc, char** argv) {
         std::signal(SIGINT, handleInterrupt);
         std::signal(SIGTERM, handleInterrupt);
 
+        // --- Display setup (once, before the loop) -------------------------
+        // One reusable host buffer for the downloaded image; never resized or
+        // reallocated inside the loop.
+        std::vector<float> displayBuffer(dims.aLines * pipeline.depthBins());
+
+        cv::Mat sourceImage(static_cast<int>(dims.aLines), static_cast<int>(pipeline.depthBins()), 
+            CV_32F, displayBuffer.data());
+
+        cv::Mat bscan;
+        cv::Mat displayImage;
+
+        // 35 dB -> 0 and 70 dB -> 255, linear in between; convertTo saturates
+        // outside that range for us.
+        const double displayScale = 255.0 / static_cast<double>(kDisplayMaxDb - kDisplayMinDb);
+        const double displayOffset = -static_cast<double>(kDisplayMinDb) * displayScale;
+
+        try {
+            cv::namedWindow(kWindowName, cv::WINDOW_NORMAL);
+        } catch (const cv::Exception& e) {
+            throw std::runtime_error(
+                std::string("cannot create the OpenCV display window: ") + e.what() +
+                " (is a desktop session available, and is DISPLAY set?)");
+        }
+
+        std::printf("display range: %.1f to %.1f dB\n", static_cast<double>(kDisplayMinDb), 
+            static_cast<double>(kDisplayMaxDb));
+
         // --- Live loop ----------------------------------------------------
         source.start();
 
@@ -231,11 +270,31 @@ int main(int argc, char** argv) {
 
             processedFrames++;
             std::printf("frame %u processed in %.2f ms\n", static_cast<unsigned>(acquired.frameId), milliseconds);
+
+            const oct::DeviceImageBuffer& image = pipeline.imageBuffer();
+            image.download(displayBuffer.data(), displayBuffer.size());
+
+            cv::transpose(sourceImage, bscan);
+            bscan.convertTo(displayImage, CV_8U, displayScale, displayOffset);
+
+            cv::imshow(kWindowName, displayImage);
+
+            if (cv::waitKey(1) == 27) {
+                g_stopRequested.store(true);
+            }
         }
 
         // Normal control flow: stop acquisition, then RAII tears down the
         // BitFlow buffers, the VFG, and the CUDA pipeline.
         source.stop();
+
+        // Display teardown must never interfere with BitFlow/CUDA cleanup.
+        try {
+            cv::destroyAllWindows();
+        } catch (const cv::Exception&) {
+            // Ignored: the window is cosmetic and the process is exiting.
+        }
+
         std::printf("stopped after %llu frames (%llu missed)\n",
             static_cast<unsigned long long>(processedFrames), static_cast<unsigned long long>(droppedFrames));
         return 0;
