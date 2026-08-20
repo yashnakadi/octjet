@@ -49,7 +49,6 @@ class CudaBackgroundSubtractor {
 private:
     FrameDimensions dims_;
     std::size_t sampleCount_;
-    cuda_helpers::DeviceBuffer dRaw_;
     cuda_helpers::DeviceBuffer dBackground_;
 
 public:
@@ -62,8 +61,10 @@ public:
 
     // The output buffer dimensions must equal the frame dimensions.
     // Throws ProcessingError on validation failure or any CUDA error.
-    // subtract() uploads only the raw frame.
-    void subtract(const RawFrameView& frame, DeviceFrameBuffer& output);
+    // Reads `frame` directly with the subtraction kernel: there is no
+    // host-to-device copy and no staging allocation. In the live engine
+    // `frame` points at a BitFlow cudaHostAlloc DMA buffer.
+    void subtract(CudaRawFrameView frame, DeviceFrameBuffer& output);
 };
 
 } // namespace oct

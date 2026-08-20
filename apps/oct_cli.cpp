@@ -1,6 +1,6 @@
 // oct_cli: live BitFlow Axion acquisition with CUDA OCT processing.
 // Cobra-S -> Camera Link -> BitFlow Axion -> BitFlowFrameSource
-//           -> RawFrameView -> CudaOctPipeline -> DeviceImageBuffer
+//           -> CudaRawFrameView -> CudaOctPipeline -> DeviceImageBuffer
 //           -> OpenCV grayscale B-scan window
 
 #include "oct/background_file.hpp"
@@ -25,6 +25,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <vector>
@@ -44,6 +45,10 @@ extern "C" void handleInterrupt(int) {
 constexpr float kDisplayMinDb = 35.0f;
 constexpr float kDisplayMaxDb = 70.0f;
 const char* const kWindowName = "OCT B-scan";
+
+// Every acquired frame is processed; only every Nth processed frame is
+// downloaded and drawn.
+constexpr std::uint64_t kDisplayEveryNthFrame = 5;
 
 void printUsage(std::FILE* out) {
     std::fprintf(out,
@@ -262,7 +267,7 @@ int main(int argc, char** argv) {
             // stage ends with cudaDeviceSynchronize(). By the time this
             // returns, the read of this BitFlow DMA buffer has completed, so
             // BitFlow may safely reuse it on a later pass around the ring.
-            // Nothing retains the RawFrameView beyond this call.
+            // Nothing retains the CudaRawFrameView beyond this call.
             pipeline.processToDevice(acquired.frame);
 
             const auto endTime = std::chrono::steady_clock::now();
@@ -270,6 +275,10 @@ int main(int argc, char** argv) {
 
             processedFrames++;
             std::printf("frame %u processed in %.2f ms\n", static_cast<unsigned>(acquired.frameId), milliseconds);
+
+            if ((processedFrames % kDisplayEveryNthFrame) != 0) {
+                continue;
+            }
 
             const oct::DeviceImageBuffer& image = pipeline.imageBuffer();
             image.download(displayBuffer.data(), displayBuffer.size());

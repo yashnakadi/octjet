@@ -11,6 +11,8 @@
 #include "oct/real_to_complex.hpp"
 #include "oct/spectral_window.hpp"
 
+#include "cuda_raw_test_frame.hpp"
+
 #include <cufft.h>
 
 #include <cmath>
@@ -380,7 +382,8 @@ void testFullPipeline() {
     oct::CudaBatchedComplexFft fft(dims);
     oct::CudaImageFormer former(dims);
 
-    subtractor.subtract(frame.view(), bufferA);
+    oct_test::CudaRawTestFrame rawFrame(frame);
+    subtractor.subtract(rawFrame.view(), bufferA);
     linearizer.linearize(bufferA, bufferB);
     windower.apply(bufferB);
     converter.convert(bufferB, bufferC);

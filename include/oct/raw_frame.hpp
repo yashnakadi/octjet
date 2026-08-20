@@ -29,23 +29,21 @@ struct FrameDimensions {
     std::size_t byteCount() const;
 };
 
-// Non-owning view of a raw frame buffer. The caller must keep the
-// underlying storage alive for the lifetime of the view.
-class RawFrameView {
+// Non-owning view of uint16_t raw OCT samples whose pointer is safe for a
+// CUDA kernel to read directly.
+class CudaRawFrameView {
 private:
     const std::uint16_t* data_ = nullptr;
     FrameDimensions dims_;
     std::size_t sampleCount_ = 0;
 
 public:
-    RawFrameView(const std::uint16_t* data, FrameDimensions dims);
+    // Throws FrameError on a null pointer or unusable dimensions.
+    CudaRawFrameView(const std::uint16_t* data, FrameDimensions dims);
 
     const std::uint16_t* data() const noexcept { return data_; }
     const FrameDimensions& dimensions() const noexcept { return dims_; }
     std::size_t sampleCount() const noexcept { return sampleCount_; }
-
-    // Bounds-checked access; throws FrameError on out-of-range indices.
-    std::uint16_t sample(std::size_t aLine, std::size_t k) const;
 };
 
 // Owning raw frame: dimensions plus a uint16_t sample buffer.
@@ -69,8 +67,7 @@ public:
     const FrameDimensions& dimensions() const noexcept { return dims_; }
     std::size_t sampleCount() const noexcept { return samples_.size(); }
 
-    std::uint16_t sample(std::size_t aLine, std::size_t k) const { return view().sample(aLine, k); }
-    RawFrameView view() const { return RawFrameView(samples_.data(), dims_); }
+    std::uint16_t sample(std::size_t aLine, std::size_t k) const;
 };
 
 struct FrameStats {
@@ -79,6 +76,6 @@ struct FrameStats {
     double mean = 0.0;
 };
 
-FrameStats computeStats(const RawFrameView& frame);
+FrameStats computeStats(const RawFrame& frame);
 
 } // namespace oct

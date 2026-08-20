@@ -31,7 +31,7 @@ CudaOctPipeline::CudaOctPipeline(FrameDimensions dims,
 
 CudaOctPipeline::~CudaOctPipeline() = default;
 
-void CudaOctPipeline::processToDevice(RawFrameView frame) {
+void CudaOctPipeline::processToDevice(CudaRawFrameView frame) {
     const FrameDimensions frameDims = frame.dimensions();
     if (frameDims.spectralSamples != this->dims_.spectralSamples || frameDims.aLines != this->dims_.aLines) {
         throw ProcessingError(
@@ -50,7 +50,7 @@ void CudaOctPipeline::processToDevice(RawFrameView frame) {
     imageFormer_.formImage(complexBuffer_, imageBuffer_);
 }
 
-void CudaOctPipeline::process(RawFrameView frame, float* hostImage, std::size_t hostImageCount) {
+void CudaOctPipeline::process(CudaRawFrameView frame, float* hostImage, std::size_t hostImageCount) {
     // Validate the host destination before spending any GPU work on it.
     if (hostImage == nullptr) {
         throw ProcessingError("host image buffer must not be null");

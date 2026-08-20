@@ -6,6 +6,8 @@
 #include "oct/raw_frame.hpp"
 #include "oct/spectral_window.hpp"
 
+#include "cuda_raw_test_frame.hpp"
+
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -232,19 +234,21 @@ void testProcessValidation() {
     // A frame with the wrong dimensions is rejected.
     const oct::RawFrame wrongFrame({kSpectralSamples, kALines + 1},
                                    std::vector<std::uint16_t>(kSpectralSamples * (kALines + 1), 1));
-    CHECK_THROWS(pipeline.processToDevice(wrongFrame.view()),
+    oct_test::CudaRawTestFrame wrongRaw(wrongFrame);
+    CHECK_THROWS(pipeline.processToDevice(wrongRaw.view()),
                  "raw frame dimensions do not match the pipeline");
-    CHECK_THROWS(pipeline.process(wrongFrame.view(), image.data(), image.size()),
+    CHECK_THROWS(pipeline.process(wrongRaw.view(), image.data(), image.size()),
                  "raw frame dimensions do not match the pipeline");
 
     const oct::RawFrame frame(testDimensions(),
                               std::vector<std::uint16_t>(kSpectralSamples * kALines, 100));
+    oct_test::CudaRawTestFrame stagedFrame(frame);
 
     // Null and wrongly sized host destinations.
-    CHECK_THROWS(pipeline.process(frame.view(), nullptr, image.size()), "must not be null");
-    CHECK_THROWS(pipeline.process(frame.view(), image.data(), image.size() - 1),
+    CHECK_THROWS(pipeline.process(stagedFrame.view(), nullptr, image.size()), "must not be null");
+    CHECK_THROWS(pipeline.process(stagedFrame.view(), image.data(), image.size() - 1),
                  "host image buffer size does not match");
-    CHECK_THROWS(pipeline.process(frame.view(), image.data(), image.size() + 1),
+    CHECK_THROWS(pipeline.process(stagedFrame.view(), image.data(), image.size() + 1),
                  "host image buffer size does not match");
 }
 
@@ -261,14 +265,16 @@ void testReuseAcrossFrames() {
                                                     50, 90, 130, 170, 210, 250, 290, 330});
     const oct::RawFrame frameTwo(testDimensions(), {900, 800, 700, 600, 500, 400, 300, 200,
                                                     120, 240, 360, 480, 600, 720, 840, 960});
+    oct_test::CudaRawTestFrame stagedOne(frameOne);
+    oct_test::CudaRawTestFrame stagedTwo(frameTwo);
 
     std::vector<float> imageOne(pipeline.imageSampleCount(), 0.0f);
     std::vector<float> imageTwo(pipeline.imageSampleCount(), 0.0f);
     std::vector<float> imageOneAgain(pipeline.imageSampleCount(), 0.0f);
 
-    pipeline.process(frameOne.view(), imageOne.data(), imageOne.size());
-    pipeline.process(frameTwo.view(), imageTwo.data(), imageTwo.size());
-    pipeline.process(frameOne.view(), imageOneAgain.data(), imageOneAgain.size());
+    pipeline.process(stagedOne.view(), imageOne.data(), imageOne.size());
+    pipeline.process(stagedTwo.view(), imageTwo.data(), imageTwo.size());
+    pipeline.process(stagedOne.view(), imageOneAgain.data(), imageOneAgain.size());
 
     // Different inputs give different outputs.
     bool anyDifference = false;
@@ -298,11 +304,12 @@ void runPipelineAgainstReference(const oct::DispersionCoefficients& dispersion,
 
     const oct::RawFrame frame(testDimensions(), {100, 220, 340, 460, 580, 700, 820, 940,
                                                  50, 90, 130, 170, 210, 250, 290, 330});
+    oct_test::CudaRawTestFrame stagedFrame(frame);
 
     oct::CudaOctPipeline pipeline(testDimensions(), background, map, window, dispersion);
     std::vector<float> image(pipeline.imageSampleCount(),
                              std::numeric_limits<float>::quiet_NaN());
-    pipeline.process(frame.view(), image.data(), image.size());
+    pipeline.process(stagedFrame.view(), image.data(), image.size());
 
     const std::vector<double> expected =
         referencePipeline(frame, background, map, window, dispersion);
@@ -331,11 +338,12 @@ void testZeroDispersionRegression() {
     const oct::SpectralWindow window = oct::SpectralWindow::hann(kSpectralSamples);
     const oct::RawFrame frame(testDimensions(), {100, 220, 340, 460, 580, 700, 820, 940,
                                                  50, 90, 130, 170, 210, 250, 290, 330});
+    oct_test::CudaRawTestFrame stagedFrame(frame);
 
     oct::CudaOctPipeline zeroPipeline(testDimensions(), background, map, window,
                                       oct::DispersionCoefficients::none());
     std::vector<float> zeroImage(zeroPipeline.imageSampleCount(), 0.0f);
-    zeroPipeline.process(frame.view(), zeroImage.data(), zeroImage.size());
+    zeroPipeline.process(stagedFrame.view(), zeroImage.data(), zeroImage.size());
 
     // A CPU reference that performs no complex rotation at all.
     std::vector<double> expected(kALines * kDepthBins, 0.0);
@@ -382,11 +390,12 @@ void testProcessToDeviceMatchesProcess() {
                                         oct::DispersionCoefficients::none());
     const oct::RawFrame frame(testDimensions(), {100, 220, 340, 460, 580, 700, 820, 940,
                                                  50, 90, 130, 170, 210, 250, 290, 330});
+    oct_test::CudaRawTestFrame stagedFrame(frame);
 
     std::vector<float> viaProcess(pipeline.imageSampleCount(), 0.0f);
-    pipeline.process(frame.view(), viaProcess.data(), viaProcess.size());
+    pipeline.process(stagedFrame.view(), viaProcess.data(), viaProcess.size());
 
-    pipeline.processToDevice(frame.view());
+    pipeline.processToDevice(stagedFrame.view());
     std::vector<float> viaDevice(pipeline.imageSampleCount(), 0.0f);
     pipeline.imageBuffer().download(viaDevice.data(), viaDevice.size());
 

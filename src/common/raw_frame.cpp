@@ -11,13 +11,11 @@ constexpr std::size_t kMaxSize = std::numeric_limits<std::size_t>::max();
 std::size_t FrameDimensions::sampleCount() const {
     if (spectralSamples == 0 || aLines == 0) {
         throw FrameError("frame dimensions must be non-zero (spectralSamples=" +
-                         std::to_string(spectralSamples) +
-                         ", aLines=" + std::to_string(aLines) + ")");
+            std::to_string(spectralSamples) + ", aLines=" + std::to_string(aLines) + ")");
     }
     if (spectralSamples > kMaxSize / aLines) {
         throw FrameError("frame sample count overflows: spectralSamples=" +
-                         std::to_string(spectralSamples) +
-                         " * aLines=" + std::to_string(aLines));
+            std::to_string(spectralSamples) + " * aLines=" + std::to_string(aLines));
     }
     return spectralSamples * aLines;
 }
@@ -30,23 +28,23 @@ std::size_t FrameDimensions::byteCount() const {
     return count * sizeof(std::uint16_t);
 }
 
-RawFrameView::RawFrameView(const std::uint16_t* data, FrameDimensions dims)
+CudaRawFrameView::CudaRawFrameView(const std::uint16_t* data, FrameDimensions dims)
     : data_(data),
     dims_(dims),
     sampleCount_(dims.sampleCount()) {
     if (data_ == nullptr) {
-        throw FrameError("RawFrameView data must not be null");
+        throw FrameError("CudaRawFrameView data must not be null");
     }
 }
 
-std::uint16_t RawFrameView::sample(std::size_t aLine, std::size_t k) const {
+std::uint16_t RawFrame::sample(std::size_t aLine, std::size_t k) const {
     if (aLine >= dims_.aLines || k >= dims_.spectralSamples) {
         throw FrameError("sample index out of range: aLine=" + std::to_string(aLine) +
                          ", k=" + std::to_string(k) + " for " +
                          std::to_string(dims_.aLines) + " a-lines x " +
                          std::to_string(dims_.spectralSamples) + " spectral samples");
     }
-    return data_[aLine * dims_.spectralSamples + k];
+    return samples_[aLine * dims_.spectralSamples + k];
 }
 
 RawFrame::RawFrame(FrameDimensions dims, std::vector<std::uint16_t> samples)
@@ -55,7 +53,7 @@ RawFrame::RawFrame(FrameDimensions dims, std::vector<std::uint16_t> samples)
     const std::size_t expected = dims_.sampleCount();
     if (samples_.size() != expected) {
         throw FrameError("sample buffer size mismatch: expected " + std::to_string(expected) +
-                         " samples, got " + std::to_string(samples_.size()));
+            " samples, got " + std::to_string(samples_.size()));
     }
 }
 
@@ -63,7 +61,7 @@ RawFrame RawFrame::allocate(FrameDimensions dims) {
     return RawFrame(dims, std::vector<std::uint16_t>(dims.sampleCount(), 0));
 }
 
-FrameStats computeStats(const RawFrameView& frame) {
+FrameStats computeStats(const RawFrame& frame) {
     const std::uint16_t* data = frame.data();
     const std::size_t count = frame.sampleCount();
 

@@ -57,7 +57,7 @@ void testValidFrame() {
     CHECK_THROWS(frame.sample(2, 0), "out of range");
     CHECK_THROWS(frame.sample(0, 4), "out of range");
 
-    const oct::FrameStats stats = oct::computeStats(frame.view());
+    const oct::FrameStats stats = oct::computeStats(frame);
     CHECK(stats.min == 5);
     CHECK(stats.max == 50);
     CHECK(stats.mean == 195.0 / 8.0);

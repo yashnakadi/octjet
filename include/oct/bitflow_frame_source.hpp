@@ -20,7 +20,7 @@ namespace oct {
 // nextFrame() call. Copy the data out first if it has to outlive the frame.
 struct AcquiredFrame {
     std::uint32_t frameId = 0;
-    RawFrameView frame;
+    CudaRawFrameView frame;
 };
 
 // Live acquisition from a BitFlow Axion frame grabber using the GPUDirect

@@ -260,7 +260,7 @@ AcquiredFrame BitFlowFrameSource::nextFrame() {
     const std::size_t bufferIndex = static_cast<std::size_t>(frameId) % bufferCount_;
     const std::uint16_t* samples = reinterpret_cast<const std::uint16_t*>(hostAllocations_[bufferIndex]);
 
-    AcquiredFrame acquired{static_cast<std::uint32_t>(frameId), RawFrameView(samples, dims_)};
+    AcquiredFrame acquired{static_cast<std::uint32_t>(frameId), CudaRawFrameView(samples, dims_)};
     return acquired;
 }
 

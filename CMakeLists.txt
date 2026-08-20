@@ -155,6 +155,11 @@ if(OCT_ENABLE_BITFLOW)
 endif()
 
 enable_testing()
+
+# Test-only helpers (for example tests/cuda_raw_test_frame.hpp) live under
+# tests/ and are never part of oct_core.
+set(OCT_TEST_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+
 add_executable(oct_smoke_test tests/test_smoke.cpp)
 target_link_libraries(oct_smoke_test PRIVATE oct_core oct_warnings)
 add_test(NAME smoke COMMAND oct_smoke_test)
@@ -165,10 +170,12 @@ add_test(NAME frame_loading COMMAND oct_frame_test)
 
 add_executable(oct_background_test tests/test_background_subtraction.cpp)
 target_link_libraries(oct_background_test PRIVATE oct_core oct_warnings)
+target_include_directories(oct_background_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
 add_test(NAME background_subtraction COMMAND oct_background_test)
 
 add_executable(oct_window_test tests/test_spectral_window.cpp)
 target_link_libraries(oct_window_test PRIVATE oct_core oct_warnings)
+target_include_directories(oct_window_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
 add_test(NAME spectral_window COMMAND oct_window_test)
 
 # The calibration tests read the CSV file shipped in calibration/, so they
@@ -181,6 +188,7 @@ add_test(NAME calibration_csv COMMAND oct_calibration_test)
 
 add_executable(oct_klinearization_test tests/test_k_linearization.cpp)
 target_link_libraries(oct_klinearization_test PRIVATE oct_core oct_warnings)
+target_include_directories(oct_klinearization_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
 target_compile_definitions(oct_klinearization_test
   PRIVATE OCT_CALIBRATION_DIR="${CMAKE_CURRENT_SOURCE_DIR}/calibration")
 add_test(NAME k_linearization COMMAND oct_klinearization_test)
@@ -191,10 +199,12 @@ add_test(NAME real_to_complex COMMAND oct_real_to_complex_test)
 
 add_executable(oct_fft_test tests/test_batched_fft.cpp)
 target_link_libraries(oct_fft_test PRIVATE oct_core oct_warnings)
+target_include_directories(oct_fft_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
 add_test(NAME batched_fft COMMAND oct_fft_test)
 
 add_executable(oct_image_formation_test tests/test_image_formation.cpp)
 target_link_libraries(oct_image_formation_test PRIVATE oct_core oct_warnings)
+target_include_directories(oct_image_formation_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
 add_test(NAME image_formation COMMAND oct_image_formation_test)
 
 add_executable(oct_bitflow_geometry_test tests/test_bitflow_geometry.cpp)
@@ -207,5 +217,6 @@ add_test(NAME dispersion COMMAND oct_dispersion_test)
 
 add_executable(oct_pipeline_test tests/test_oct_pipeline.cpp)
 target_link_libraries(oct_pipeline_test PRIVATE oct_core oct_warnings)
+target_include_directories(oct_pipeline_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
 add_test(NAME oct_pipeline COMMAND oct_pipeline_test)
 

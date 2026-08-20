@@ -37,7 +37,6 @@ FrameDimensions validateSubtractorSetup(FrameDimensions dims, const BackgroundSp
 CudaBackgroundSubtractor::CudaBackgroundSubtractor(FrameDimensions dims, const BackgroundSpectrum& background)
     : dims_(validateSubtractorSetup(dims, background)),
     sampleCount_(dims_.sampleCount()),
-    dRaw_(kContext, sampleCount_ * sizeof(std::uint16_t)),
     dBackground_(kContext, dims_.spectralSamples * sizeof(float)) {
     const cudaError_t errorCode = cudaMemcpy(dBackground_.get(), background.data(),
                                              dims_.spectralSamples * sizeof(float),
@@ -47,7 +46,7 @@ CudaBackgroundSubtractor::CudaBackgroundSubtractor(FrameDimensions dims, const B
     }
 }
 
-void CudaBackgroundSubtractor::subtract(const RawFrameView& frame, DeviceFrameBuffer& output) {
+void CudaBackgroundSubtractor::subtract(CudaRawFrameView frame, DeviceFrameBuffer& output) {
     if (frame.dimensions().spectralSamples != dims_.spectralSamples || frame.dimensions().aLines != dims_.aLines) {
         throw ProcessingError(
             "frame dimensions do not match preallocated CUDA buffers: frame=" +
@@ -68,30 +67,21 @@ void CudaBackgroundSubtractor::subtract(const RawFrameView& frame, DeviceFrameBu
             std::to_string(dims_.aLines));
     }
 
-    // Only the raw frame is uploaded per call; the background already lives
-    // on the device.
-    cudaError_t errorCode = cudaMemcpy(dRaw_.get(), frame.data(), sampleCount_ * sizeof(std::uint16_t), cudaMemcpyHostToDevice);
-    if (errorCode != cudaSuccess) {
-        cuda_helpers::throwCuda(kContext, "upload raw frame", errorCode);
-    }
-
     constexpr unsigned int kThreads = 256;
     const std::size_t blocks = (sampleCount_ + kThreads - 1) / kThreads;
     if (blocks > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
         throw ProcessingError("frame too large for one-thread-per-sample launch");
     }
     subtractBackgroundKernel<<<static_cast<unsigned int>(blocks), kThreads>>>(
-        static_cast<const std::uint16_t*>(dRaw_.get()),
+        frame.data(),
         static_cast<const float*>(dBackground_.get()),
         output.deviceData(),
         sampleCount_, dims_.spectralSamples);
-    errorCode = cudaGetLastError();
+    cudaError_t errorCode = cudaGetLastError();
     if (errorCode != cudaSuccess) {
         cuda_helpers::throwCuda(kContext, "kernel launch", errorCode);
     }
 
-    // The result stays on the device; synchronize so execution errors
-    // surface here instead of in a later stage.
     errorCode = cudaDeviceSynchronize();
     if (errorCode != cudaSuccess) {
         cuda_helpers::throwCuda(kContext, "kernel execution", errorCode);

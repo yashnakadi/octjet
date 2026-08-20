@@ -5,6 +5,8 @@
 #include "oct/raw_frame.hpp"
 #include "oct/spectral_window.hpp"
 
+#include "cuda_raw_test_frame.hpp"
+
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -362,7 +364,8 @@ void testCudaFullPipeline() {
     oct::CudaKLinearizer linearizer(dims, map);
     oct::CudaSpectralWindower windower(dims, window);
 
-    subtractor.subtract(frame.view(), subtracted);
+    oct_test::CudaRawTestFrame rawFrame(frame);
+    subtractor.subtract(rawFrame.view(), subtracted);
     linearizer.linearize(subtracted, linearized);
     windower.apply(linearized);
 

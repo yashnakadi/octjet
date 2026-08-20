@@ -83,11 +83,11 @@ public:
 
     // Runs the whole pipeline and leaves the result in imageBuffer().
     // The frame dimensions must match the ones given at construction.
-    void processToDevice(RawFrameView frame);
+    void processToDevice(CudaRawFrameView frame);
 
     // Runs the whole pipeline and copies only the final image to the host.
     // hostImageCount must equal aLines * (spectralSamples / 2).
-    void process(RawFrameView frame, float* hostImage, std::size_t hostImageCount);
+    void process(CudaRawFrameView frame, float* hostImage, std::size_t hostImageCount);
 };
 
 } // namespace oct

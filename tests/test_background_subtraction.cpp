@@ -2,6 +2,8 @@
 #include "oct/device_frame_buffer.hpp"
 #include "oct/raw_frame.hpp"
 
+#include "cuda_raw_test_frame.hpp"
+
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -75,8 +77,10 @@ void checkCudaSubtraction(oct::FrameDimensions dims,
     std::vector<float> output(frame.sampleCount(),
                               std::numeric_limits<float>::quiet_NaN());
 
+    oct_test::CudaRawTestFrame rawFrame(frame);
+
     oct::CudaBackgroundSubtractor subtractor(dims, background);
-    subtractor.subtract(frame.view(), deviceOutput);
+    subtractor.subtract(rawFrame.view(), deviceOutput);
     deviceOutput.download(output.data(), output.size());
 
     for (std::size_t i = 0; i < expected.size(); ++i) {
@@ -104,6 +108,26 @@ void testBackgroundSpectrumValidation() {
     CHECK(background.size() == 2);
     CHECK(background.value(1) == 2.0f);
     CHECK_THROWS(background.value(2), "out of range");
+}
+
+// CudaRawFrameView is the promise that a pointer may be read by a kernel;
+// it must reject a null pointer and unusable dimensions.
+void testCudaRawFrameViewValidation() {
+    const std::uint16_t samples[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+
+    // Null data is rejected.
+    CHECK_THROWS(oct::CudaRawFrameView(nullptr, {4, 2}), "must not be null");
+
+    // Unusable dimensions are rejected.
+    CHECK_THROWS(oct::CudaRawFrameView(samples, {0, 2}), "non-zero");
+    CHECK_THROWS(oct::CudaRawFrameView(samples, {4, 0}), "non-zero");
+
+    // A valid view reports what it was given.
+    const oct::CudaRawFrameView view(samples, {4, 2});
+    CHECK(view.data() == samples);
+    CHECK(view.dimensions().spectralSamples == 4);
+    CHECK(view.dimensions().aLines == 2);
+    CHECK(view.sampleCount() == 8);
 }
 
 void testSubtractionValidation() {
@@ -163,24 +187,28 @@ void testCudaErrorPaths() {
     const oct::RawFrame frame(dims, std::vector<std::uint16_t>(8, 1));
     oct::DeviceFrameBuffer deviceOutput(dims);
 
+    oct_test::CudaRawTestFrame rawFrame(frame);
+
     // Frame dimensions not matching the preallocated device buffers.
     const oct::RawFrame otherFrame({4, 3}, std::vector<std::uint16_t>(12, 0));
-    CHECK_THROWS(subtractor.subtract(otherFrame.view(), deviceOutput),
+    oct_test::CudaRawTestFrame otherRaw(otherFrame);
+    CHECK_THROWS(subtractor.subtract(otherRaw.view(), deviceOutput),
                  "do not match preallocated");
 
     // Output device buffer dimensions not matching the subtractor.
     oct::DeviceFrameBuffer wrongOutput({4, 3});
-    CHECK_THROWS(subtractor.subtract(frame.view(), wrongOutput),
+    CHECK_THROWS(subtractor.subtract(rawFrame.view(), wrongOutput),
                  "output device buffer dimensions do not match");
 
     // A matching output buffer still works after the rejected calls above.
-    subtractor.subtract(frame.view(), deviceOutput);
+    subtractor.subtract(rawFrame.view(), deviceOutput);
 }
 
 } // namespace
 
 int main() {
     testBackgroundSpectrumValidation();
+    testCudaRawFrameViewValidation();
     testSubtractionValidation();
     testCudaCorrectSubtraction();
     testCudaSharedBackgroundAcrossALines();
