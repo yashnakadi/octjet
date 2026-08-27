@@ -31,6 +31,24 @@ find_package(CUDAToolkit REQUIRED)
 # built because it is now purely a live-hardware application.
 option(OCT_ENABLE_BITFLOW "Enable BitFlow live acquisition" OFF)
 
+# MCC USB-2627 galvo scan output. Independent of BitFlow so either can be
+# built alone; the scan waveform code itself is hardware-free and always in
+# oct_core.
+option(OCT_ENABLE_MCC "Enable MCC USB-2627 scan output" OFF)
+
+if(OCT_ENABLE_MCC)
+  find_path(ULDAQ_INCLUDE_DIR NAMES uldaq.h)
+  find_library(ULDAQ_LIBRARY NAMES uldaq)
+  if(NOT ULDAQ_INCLUDE_DIR OR NOT ULDAQ_LIBRARY)
+    message(FATAL_ERROR
+      "OCT_ENABLE_MCC=ON requires the MCC UL for Linux SDK (uldaq.h and "
+      "libuldaq). Install it, or pass -DULDAQ_INCLUDE_DIR=... and "
+      "-DULDAQ_LIBRARY=...")
+  endif()
+  message(STATUS "uldaq include: ${ULDAQ_INCLUDE_DIR}")
+  message(STATUS "uldaq library: ${ULDAQ_LIBRARY}")
+endif()
+
 if(OCT_ENABLE_BITFLOW)
   if(NOT DEFINED BITFLOW_SDK_ROOT)
     message(FATAL_ERROR
@@ -67,12 +85,6 @@ if(OCT_ENABLE_BITFLOW)
 
   message(STATUS "BitFlow SDK root: ${BITFLOW_SDK_ROOT}")
   message(STATUS "BitFlow include: ${BITFLOW_INCLUDE_DIR}")
-  # OpenCV is used only by oct_cli for the live B-scan display. Neither
-  # oct_core nor oct_bitflow may depend on it: the processing library stays
-  # free of any display/UI dependency.
-  find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui)
-
-  message(STATUS "OpenCV version: ${OpenCV_VERSION}")
   message(STATUS "BitFlow GPUD include: ${BITFLOW_GPUD_INCLUDE_DIR}")
   message(STATUS "BitFlow library: ${BITFLOW_CI_LIBRARY}")
 endif()
@@ -85,6 +97,7 @@ target_compile_options(oct_warnings INTERFACE
 
 add_library(oct_core STATIC
   src/acquisition/bitflow_geometry.cpp
+  src/hardware/scan_waveform.cpp
   src/common/raw_frame.cpp
   src/processing/background_subtraction.cpp
   src/processing/k_linearization.cpp
@@ -112,8 +125,8 @@ target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # cufftComplex and CudaBatchedComplexFft owns a cufftHandle.
 target_link_libraries(oct_core PUBLIC CUDA::cudart CUDA::cufft PRIVATE oct_warnings)
 
-# oct_cli is the live acquisition application, so it exists only when the
-# BitFlow SDK is available.
+# oct_bitflow is the live acquisition support library. It can be built on its
+# own, without MCC scan control.
 if(OCT_ENABLE_BITFLOW)
   add_library(oct_bitflow STATIC
     src/acquisition/bitflow_frame_source.cpp
@@ -135,6 +148,40 @@ if(OCT_ENABLE_BITFLOW)
     PRIVATE
       oct_warnings
   )
+endif()
+
+# oct_mcc is the galvo scan-output support library. It can be built on its
+# own, without BitFlow acquisition.
+if(OCT_ENABLE_MCC)
+  add_library(oct_mcc STATIC
+    src/hardware/mcc_scan_controller.cpp
+  )
+
+  target_include_directories(oct_mcc
+    PUBLIC
+      "${ULDAQ_INCLUDE_DIR}"
+  )
+
+  target_link_libraries(oct_mcc
+    PUBLIC
+      oct_core
+      "${ULDAQ_LIBRARY}"
+    PRIVATE
+      oct_warnings
+  )
+endif()
+
+# oct_cli is the complete live OCT application. It requires both BitFlow
+# acquisition and MCC scan control, and uses both unconditionally, so it is
+# built only when both subsystems are enabled.
+#
+# OpenCV is needed only by this application for the live B-scan display, so it
+# is searched for here rather than in either library's setup: oct_core,
+# oct_bitflow, and oct_mcc all stay free of any display/UI dependency.
+if(OCT_ENABLE_BITFLOW AND OCT_ENABLE_MCC)
+  find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui)
+
+  message(STATUS "OpenCV version: ${OpenCV_VERSION}")
 
   add_executable(oct_cli
     apps/oct_cli.cpp
@@ -143,6 +190,7 @@ if(OCT_ENABLE_BITFLOW)
   target_link_libraries(oct_cli
     PRIVATE
       oct_bitflow
+      oct_mcc
       oct_core
       oct_warnings
       ${OpenCV_LIBS}
@@ -206,6 +254,10 @@ add_executable(oct_image_formation_test tests/test_image_formation.cpp)
 target_link_libraries(oct_image_formation_test PRIVATE oct_core oct_warnings)
 target_include_directories(oct_image_formation_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
 add_test(NAME image_formation COMMAND oct_image_formation_test)
+
+add_executable(oct_scan_waveform_test tests/test_scan_waveform.cpp)
+target_link_libraries(oct_scan_waveform_test PRIVATE oct_core oct_warnings)
+add_test(NAME scan_waveform COMMAND oct_scan_waveform_test)
 
 add_executable(oct_bitflow_geometry_test tests/test_bitflow_geometry.cpp)
 target_link_libraries(oct_bitflow_geometry_test PRIVATE oct_core oct_warnings)

@@ -9,6 +9,9 @@
 #include "oct/calibration_csv.hpp"
 #include "oct/dispersion.hpp"
 #include "oct/k_linearization.hpp"
+
+#include "oct/mcc_scan_controller.hpp"
+
 #include "oct/oct_pipeline.hpp"
 #include "oct/raw_frame.hpp"
 #include "oct/spectral_window.hpp"
@@ -188,6 +191,11 @@ int main(int argc, char** argv) {
         const oct::DispersionCoefficients dispersion(c2, c3);
 
         oct::CudaOctPipeline pipeline = oct::CudaOctPipeline(dims, background, interpolationMap, window, dispersion);
+
+        const std::vector<double> xWaveform(aLines, 0.0);
+        const std::vector<double> yWaveform(aLines, 0.0);
+        oct::MccScanController scanController(aLines, xWaveform, yWaveform);
+
         oct::BitFlowFrameSource source(0, dims);
 
         std::printf("%s %s\n", oct::kEngineName, oct::kEngineVersion);
@@ -200,6 +208,15 @@ int main(int argc, char** argv) {
         std::printf("dispersion c3: %.6g\n", static_cast<double>(dispersion.c3()));
         std::printf("dma buffers: %zu\n", source.bufferCount());
         std::printf("frame bytes: %zu\n", source.frameBytes());
+
+        std::printf("MCC scan controller:\n");
+        std::printf("  A-lines/frame: %zu\n", scanController.aLinesPerFrame());
+        std::printf("  buffered frames: %zu\n", scanController.bufferedFrames());
+        std::printf("  X waveform: 0 V\n");
+        std::printf("  Y waveform: 0 V\n");
+        std::printf("  clock: external XDPCR\n");
+        std::printf("  transfer: block I/O\n");
+
         std::printf("acquiring; press Ctrl+C to stop\n");
 
         // Installed only once everything is ready, so an earlier failure
@@ -235,12 +252,35 @@ int main(int argc, char** argv) {
             static_cast<double>(kDisplayMaxDb));
 
         // --- Live loop ----------------------------------------------------
-        source.start();
-
         bool haveLastFrameId = false;
         std::uint32_t lastFrameId = 0;
         std::uint64_t processedFrames = 0;
         std::uint64_t droppedFrames = 0;
+
+        // MCC first: the AO engine arms and then waits at waveform sample 0,
+        // because XDPCR receives no pulses until the Axion releases the gate.
+        std::printf("Starting MCC AO...\n");
+        scanController.start();
+
+        std::printf("Starting BitFlow acquisition...\n");
+        source.start();
+
+        std::printf("Waiting for synchronization frame...\n");
+
+        // The first acquired frame is intentionally discarded. Its EOF
+        // releases the Axion line-clock gate so that the next frame's first
+        // LVAL clocks MCC AO sample 0.
+        //
+        // It is dropped before the frame-ID bookkeeping begins, so its ID
+        // becomes the baseline for gap detection rather than being reported
+        // as a gap.
+        {
+            const oct::AcquiredFrame syncFrame = source.nextFrame();
+            lastFrameId = syncFrame.frameId;
+            haveLastFrameId = true;
+            std::printf("discarded synchronization frame %u (its EOF releases the line-clock gate)\n",
+                static_cast<unsigned>(syncFrame.frameId));
+        }
 
         while (!g_stopRequested.load()) {
             const oct::AcquiredFrame acquired = source.nextFrame();
@@ -262,12 +302,13 @@ int main(int argc, char** argv) {
 
             const auto startTime = std::chrono::steady_clock::now();
 
-            // processToDevice() is fully synchronous: background subtraction
-            // copies the raw frame host-to-device with cudaMemcpy and every
-            // stage ends with cudaDeviceSynchronize(). By the time this
-            // returns, the read of this BitFlow DMA buffer has completed, so
-            // BitFlow may safely reuse it on a later pass around the ring.
-            // Nothing retains the CudaRawFrameView beyond this call.
+            // processToDevice() is fully synchronous. The background
+            // subtraction kernel reads the CUDA-accessible BitFlow
+            // acquisition buffer directly, with no host-to-device copy, and
+            // every stage ends with cudaDeviceSynchronize(). By the time this
+            // returns, that read has completed, so BitFlow may safely reuse
+            // the ring slot on a later pass. Nothing retains the
+            // CudaRawFrameView beyond this call.
             pipeline.processToDevice(acquired.frame);
 
             const auto endTime = std::chrono::steady_clock::now();
@@ -295,7 +336,10 @@ int main(int argc, char** argv) {
 
         // Normal control flow: stop acquisition, then RAII tears down the
         // BitFlow buffers, the VFG, and the CUDA pipeline.
+        // Pin 50 is forced LOW by source.stop() before the MCC AO stream is
+        // stopped, so XDPCR cannot consume samples during MCC teardown.
         source.stop();
+        scanController.stop();
 
         // Display teardown must never interfere with BitFlow/CUDA cleanup.
         try {

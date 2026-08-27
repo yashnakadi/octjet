@@ -5,6 +5,7 @@
 #include <cuda.h>
 #include <cuda_runtime_api.h>
 
+#include <cstdio>
 #include <string>
 
 namespace oct {
@@ -20,6 +21,119 @@ namespace {
     throw ProcessingError(std::string("BitFlow acquisition failed at ") + stage + ": " + cudaGetErrorString(code));
 }
 
+
+// --- Timing Sequencer field access ------------------------------------
+// Field names are resolved at runtime against the driver's field table.
+// The installed driver may expose either the documented name or a REG_
+// prefixed form, so both are tried, matching the verified standalone test.
+
+int timingFieldIndex(tCIp device, const char* fieldName) {
+    char name[128];
+
+    std::snprintf(name, sizeof(name), "%s", fieldName);
+    int index = CiFieldNdxFromStr(device, name);
+    if (index >= 0) {
+        return index;
+    }
+
+    std::snprintf(name, sizeof(name), "REG_%s", fieldName);
+    index = CiFieldNdxFromStr(device, name);
+    if (index >= 0) {
+        return index;
+    }
+
+    return -1;
+}
+
+void writeField(tCIp device, const char* fieldName, tCIU32 value) {
+    const int index = timingFieldIndex(device, fieldName);
+    if (index < 0) {
+        throw ProcessingError(std::string("BitFlow timing field not found: ") + fieldName);
+    }
+
+    const tCIRC result = CiFieldPoke(device, static_cast<tCIU32>(index), value);
+    if (kCIEnoErr != result) {
+        throwBitFlow(fieldName, result);
+    }
+}
+
+tCIU32 readField(tCIp device, const char* fieldName) {
+    const int index = timingFieldIndex(device, fieldName);
+    if (index < 0) {
+        throw ProcessingError(std::string("BitFlow timing field not found: ") + fieldName);
+    }
+
+    tCIU32 value = 0;
+    const tCIRC result = CiFieldPeek(device, static_cast<tCIU32>(index), &value);
+    if (kCIEnoErr != result) {
+        throwBitFlow(fieldName, result);
+    }
+    return value;
+}
+
+void requireTimingFields(tCIp device) {
+    static const char* const kRequiredFields[] = {
+        "TS_RUN_LEVEL", "TS_IDX_JUMP", "TS_IDX_ACCESS", "TS_NEXT", "TS_RESOLUTION", "TS_COUNT",
+        "TS_CONDITION", "TS_TERMINATE", "TS_END_OF_SEQUENCE", "TS_STATE_CT0", "TS_STATE_CT1",
+        "TS_STATE_CT2", "TS_STATE_CT3", "TS_CT0_DEFAULT_STATE", "TS_CT1_DEFAULT_STATE",
+        "TS_CT2_DEFAULT_STATE", "TS_CT3_DEFAULT_STATE", "TS_TRIG_SEL_SEL", "TS_TRIG_SEL_0",
+        "TS_TRIG_SEL_1"};
+
+    std::string missing;
+    for (const char* field : kRequiredFields) {
+        if (timingFieldIndex(device, field) < 0) {
+            if (!missing.empty()) {
+                missing += ", ";
+            }
+            missing += field;
+        }
+    }
+
+    if (!missing.empty()) {
+        throw ProcessingError(
+            "the installed BitFlow driver does not expose the Timing Sequencer fields "
+            "required for camera-to-MCC synchronization. Missing: " + missing);
+    }
+}
+
+// Writes one Timing Sequencer table entry.
+//
+// trigSelSel picks which of the two trigger sources this entry waits on:
+//   0 -> TS_TRIG_SEL_0 (AE end of frame)
+//   1 -> TS_TRIG_SEL_1 (LVAL rising)
+void writeTimingEntry(tCIp device, tCIU32 entryIndex, tCIU32 nextIndex, tCIU32 ct0State,
+    tCIU32 count, tCIU32 condition, tCIU32 trigSelSel) {
+    // Select which table entry is being modified.
+    writeField(device, "TS_IDX_ACCESS", entryIndex);
+
+    // Where to go after this entry finishes.
+    writeField(device, "TS_NEXT", nextIndex);
+
+    // 0 = 100 ns resolution.
+    writeField(device, "TS_RESOLUTION", 0);
+
+    // CT output states during this entry; only CT0 drives pin 50.
+    writeField(device, "TS_STATE_CT0", ct0State);
+    writeField(device, "TS_STATE_CT1", 0);
+    writeField(device, "TS_STATE_CT2", 0);
+    writeField(device, "TS_STATE_CT3", 0);
+
+    // Which of the two trigger selectors this entry uses.
+    writeField(device, "TS_TRIG_SEL_SEL", trigSelSel);
+
+    // Segment duration = count * 100 ns.
+    writeField(device, "TS_COUNT", count);
+
+    // 0 = immediate, 1 = rising edge.
+    writeField(device, "TS_CONDITION", condition);
+
+    // Never stop; always follow TS_NEXT.
+    writeField(device, "TS_TERMINATE", 0);
+
+    // Not using synchronous sequence switching.
+    writeField(device, "TS_END_OF_SEQUENCE", 0);
+}
+
 } // namespace
 
 BitFlowFrameSource::BitFlowFrameSource(int deviceIndex, FrameDimensions dims, std::size_t bufferCount)
@@ -29,7 +143,8 @@ BitFlowFrameSource::BitFlowFrameSource(int deviceIndex, FrameDimensions dims, st
     device_(NULL),
     buffersConfigured_(false),
     buffersMapped_(false),
-    started_(false) {
+    started_(false),
+    lineClockConfigured_(false) {
     // Reject impossible requests before touching hardware.
     frameBytes_ = bitFlowFrameBytes(dims_);
 
@@ -145,6 +260,9 @@ BitFlowFrameSource::BitFlowFrameSource(int deviceIndex, FrameDimensions dims, st
         if (kCIEnoErr != circ) {
             throwBitFlow("CiAqSWreset", circ);
         }
+
+        // 10. Program the gated camera line clock that drives MCC XDPCR.
+        configureSynchronizedLineClock();
     } catch (...) {
         releaseEverything();
         throw;
@@ -161,6 +279,10 @@ void BitFlowFrameSource::releaseEverything() noexcept {
     // cudaDeviceReset(), because CudaOctPipeline owns CUDA resources in this
     // same process.
     if (NULL != device_) {
+        // The line clock is silenced first so XDPCR stops advancing the MCC
+        // AO stream before anything else is torn down.
+        stopSynchronizedLineClock();
+
         if (started_) {
             (void)CiAqSWreset(device_);
             started_ = false;
@@ -192,6 +314,91 @@ void BitFlowFrameSource::releaseEverything() noexcept {
     dmaBuffers_.clear();
 }
 
+
+void BitFlowFrameSource::configureSynchronizedLineClock() {
+    // Every required field must exist in this driver's table before any
+    // register is written.
+    requireTimingFields(device_);
+
+    // Stop the sequencer before editing its table.
+    // TS_RUN_LEVEL: 0 = Idle, 1 = Run, 4 = Abort.
+    writeField(device_, "TS_RUN_LEVEL", 4);
+
+    // All CT signals stay LOW whenever the sequencer is idle, so pin 50 is
+    // LOW from power-up until the state machine deliberately pulses it.
+    writeField(device_, "TS_CT0_DEFAULT_STATE", 0);
+    writeField(device_, "TS_CT1_DEFAULT_STATE", 0);
+    writeField(device_, "TS_CT2_DEFAULT_STATE", 0);
+    writeField(device_, "TS_CT3_DEFAULT_STATE", 0);
+
+    // Selector 0 = 7  = AE end of frame (Y window closes)
+    // Selector 1 = 12 = LVAL rising edge
+    writeField(device_, "TS_TRIG_SEL_0", static_cast<tCIU32>(kBFTSTeof));
+    writeField(device_, "TS_TRIG_SEL_1", static_cast<tCIU32>(kBFTSTlvalRising));
+
+    // Entry 0: hold CT0 LOW and wait for the end of one whole acquisition
+    // frame. This is the synchronization frame; the caller discards it. Its
+    // EOF is what releases the gate. Entry 0 is never re-entered.
+    writeTimingEntry(device_, 0, 1, 0, 10, static_cast<tCIU32>(kBFTSrisingEdge), 0);
+
+    // Entry 1: wait for the next LVAL rising edge, which is A-line 0 of the
+    // next frame, and drive CT0 HIGH for 10 * 100 ns = 1 us. That pulse
+    // clocks MCC AO waveform sample 0.
+    writeTimingEntry(device_, 1, 2, 1, 10, static_cast<tCIU32>(kBFTSrisingEdge), 1);
+
+    // Entry 2: immediately drive CT0 LOW for 1 us, then return to entry 1 to
+    // await the next LVAL. Entries 1 and 2 ping-pong forever, so once locked
+    // the clock never resynchronizes.
+    writeTimingEntry(device_, 2, 1, 0, 10, static_cast<tCIU32>(kBFTSnoWait), 1);
+
+    // Route Timing Sequencer CT0 to CC2, which is Axion pin 50 -> MCC XDPCR.
+    const tCIRC routed = CiCCnCONset(device_, 2, kCICCCCXP_CT0);
+    if (kCIEnoErr != routed) {
+        throwBitFlow("CiCCnCONset(CC2 <- CT0)", routed);
+    }
+
+    // Start at entry 0 so the gate is closed until the first EOF.
+    writeField(device_, "TS_IDX_JUMP", 0);
+    writeField(device_, "TS_RUN_LEVEL", 1);
+
+    lineClockConfigured_ = true;
+
+    // Readback so the programmed table is visible in the run log.
+    std::printf("Axion line clock programmed (CT0 -> CC2 -> pin 50):\n");
+    std::printf("  TS_TRIG_SEL_0 = %u (AE end of frame)\n",
+        static_cast<unsigned>(readField(device_, "TS_TRIG_SEL_0")));
+    std::printf("  TS_TRIG_SEL_1 = %u (LVAL rising)\n",
+        static_cast<unsigned>(readField(device_, "TS_TRIG_SEL_1")));
+    for (tCIU32 entry = 0; entry < 3; entry++) {
+        writeField(device_, "TS_IDX_ACCESS", entry);
+        std::printf("  entry %u: next=%u ct0=%u trigSel=%u condition=%u resolution=%u count=%u terminate=%u\n",
+            static_cast<unsigned>(entry), static_cast<unsigned>(readField(device_, "TS_NEXT")),
+            static_cast<unsigned>(readField(device_, "TS_STATE_CT0")),
+            static_cast<unsigned>(readField(device_, "TS_TRIG_SEL_SEL")),
+            static_cast<unsigned>(readField(device_, "TS_CONDITION")),
+            static_cast<unsigned>(readField(device_, "TS_RESOLUTION")),
+            static_cast<unsigned>(readField(device_, "TS_COUNT")),
+            static_cast<unsigned>(readField(device_, "TS_TERMINATE")));
+    }
+}
+
+void BitFlowFrameSource::stopSynchronizedLineClock() noexcept {
+    if (NULL == device_ || !lineClockConfigured_) {
+        return;
+    }
+
+    lineClockConfigured_ = false;
+
+    // Abort the sequencer, ignoring secondary failures during cleanup.
+    try {
+        writeField(device_, "TS_RUN_LEVEL", 4);
+    } catch (...) {
+    }
+
+    // Force CC2 to constant 0 so pin 50 is LOW and XDPCR stops clocking.
+    (void)CiCCnCONset(device_, 2, kCICCCCXP_0);
+}
+
 void BitFlowFrameSource::start() {
     if (started_) {
         return;
@@ -206,6 +413,11 @@ void BitFlowFrameSource::start() {
 }
 
 void BitFlowFrameSource::stop() {
+    // Silence the line clock first, whether or not acquisition is running.
+    // Pin 50 must be LOW before any MCC AO teardown, otherwise XDPCR could
+    // keep consuming samples while those resources are released.
+    stopSynchronizedLineClock();
+
     // Safe when acquisition was never started or was already stopped.
     if (!started_) {
         return;

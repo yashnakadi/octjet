@@ -42,7 +42,19 @@ private:
     std::vector<void*> hostAllocations_;
     std::vector<tCIU8*> dmaBuffers_;
 
+    // True once the Timing Sequencer has been programmed and CC2 routed to
+    // CT0, so cleanup knows whether the line clock needs disabling.
+    bool lineClockConfigured_;
+
     void releaseEverything() noexcept;
+
+    // Programs the Axion Timing Sequencer so the camera-derived line clock
+    // stays gated LOW until one acquisition frame has completed, then emits
+    // one 1 us pulse per LVAL. See the .cpp for the state machine.
+    void configureSynchronizedLineClock();
+
+    // Aborts the sequencer and forces CC2 (pin 50) LOW. Never throws.
+    void stopSynchronizedLineClock() noexcept;
 
 public:
     BitFlowFrameSource(int deviceIndex, FrameDimensions dims, std::size_t bufferCount = 4);
@@ -60,7 +72,9 @@ public:
     // rejects the start.
     void start();
 
-    // Stops acquisition. Safe to call when already stopped.
+    // Stops acquisition and forces the line clock (pin 50) LOW first, so a
+    // downstream MCC AO stream can be torn down safely afterwards. Safe to
+    // call when already stopped.
     void stop();
 
     // Blocks until a completed frame is available and returns a view of it.
