@@ -124,6 +124,28 @@ void MccScanController::start() {
     running_ = true;
 }
 
+MccScanStatus MccScanController::status() const {
+    MccScanStatus result;
+
+    if (device_ == 0) {
+        return result;
+    }
+
+    ScanStatus scanStatus{};
+    TransferStatus transferStatus{};
+
+    const UlError error = ulAOutScanStatus(device_, &scanStatus, &transferStatus);
+    if (error != ERR_NO_ERROR) {
+        throwUl("ulAOutScanStatus", error);
+    }
+
+    result.running = (scanStatus == SS_RUNNING);
+    result.currentScanCount = transferStatus.currentScanCount;
+    result.currentTotalCount = transferStatus.currentTotalCount;
+    result.currentIndex = transferStatus.currentIndex;
+    return result;
+}
+
 void MccScanController::stop() {
     if (!running_) {
         return;

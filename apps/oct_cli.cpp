@@ -54,6 +54,8 @@ const char* const kWindowName = "OCT B-scan";
 // downloaded and drawn.
 constexpr std::uint64_t kDisplayEveryNthFrame = 5;
 
+constexpr std::uint64_t kMccStatusEveryNthFrame = 100;
+
 void printUsage(std::FILE* out) {
     std::fprintf(out,
                  "usage:\n"
@@ -420,6 +422,15 @@ int main(int argc, char** argv) {
 
             processedFrames++;
             std::printf("frame %u processed in %.2f ms\n", static_cast<unsigned>(acquired.frameId), milliseconds);
+
+            if ((processedFrames % kMccStatusEveryNthFrame) == 0) {
+                const oct::MccScanStatus mccStatus = scanController.status();
+                std::printf("MCC status:\n");
+                std::printf("  running: %s\n", mccStatus.running ? "yes" : "no");
+                std::printf("  currentScanCount: %llu\n", mccStatus.currentScanCount);
+                std::printf("  currentTotalCount: %llu\n", mccStatus.currentTotalCount);
+                std::printf("  currentIndex: %lld\n", mccStatus.currentIndex);
+            }
 
             if ((processedFrames % kDisplayEveryNthFrame) != 0) {
                 continue;

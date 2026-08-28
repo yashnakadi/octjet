@@ -12,6 +12,13 @@
 
 namespace oct {
 
+struct MccScanStatus {
+    bool running = false;
+    unsigned long long currentScanCount = 0;
+    unsigned long long currentTotalCount = 0;
+    long long currentIndex = 0;
+};
+
 // Drives the galvo X/Y analog outputs from an MCC USB-2627.
 //
 // The scan is externally clocked: one AO update per camera A-line, sourced
@@ -50,6 +57,8 @@ public:
 
     // Stops the scan. Safe when already stopped.
     void stop();
+
+    MccScanStatus status() const;
 };
 
 } // namespace oct

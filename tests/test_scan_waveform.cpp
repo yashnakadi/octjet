@@ -260,15 +260,15 @@ void testGalvoParameterValidation() {
 
     // Outside the tested envelope.
     scan = testedScan(); scan.xMinVolts = -1.6;
-    CHECK_THROWS(oct::scanCycleSamples(scan), "X minimum is outside the tested envelope");
+    CHECK_THROWS(oct::scanCycleSamples(scan), "X minimum is outside the tested range");
     scan = testedScan(); scan.xMaxVolts = 1.6;
-    CHECK_THROWS(oct::scanCycleSamples(scan), "X maximum is outside the tested envelope");
+    CHECK_THROWS(oct::scanCycleSamples(scan), "X maximum is outside the tested range");
 
     // Y amplitude bounds.
     scan = testedScan(); scan.yAmplitudeVolts = -0.1;
     CHECK_THROWS(oct::scanCycleSamples(scan), "must not be negative");
     scan = testedScan(); scan.yAmplitudeVolts = 1.1;
-    CHECK_THROWS(oct::scanCycleSamples(scan), "Y amplitude is outside the tested envelope");
+    CHECK_THROWS(oct::scanCycleSamples(scan), "Y amplitude is outside the tested range");
 
     // Non-finite voltages.
     scan = testedScan(); scan.xMinVolts = std::numeric_limits<double>::quiet_NaN();
