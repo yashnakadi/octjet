@@ -91,12 +91,49 @@ void testDimensionOverflow() {
     CHECK((oct::FrameDimensions{kMax / 2, 1}.byteCount() == (kMax / 2) * 2));
 }
 
+
+// The OCT pipeline sees only the leading active rows of a taller acquisition
+// frame. The prefix must share the acquisition pointer with no copy.
+void testActivePrefixView() {
+    // 2048 x 1174 acquired, 2048 x 1024 processed.
+    const oct::FrameDimensions acquisitionDims{2048, 1174};
+    const oct::FrameDimensions processingDims{2048, 1024};
+
+    // A stand-in pointer: activePrefixView must not dereference it.
+    const std::uint16_t* base = reinterpret_cast<const std::uint16_t*>(0x1000);
+    const oct::CudaRawFrameView acquired(base, acquisitionDims);
+    const oct::CudaRawFrameView active = oct::activePrefixView(acquired, processingDims);
+
+    // Same base pointer: no copy, no allocation.
+    CHECK(active.data() == acquired.data());
+    CHECK(active.data() == base);
+
+    CHECK(active.dimensions().spectralSamples == 2048);
+    CHECK(active.dimensions().aLines == 1024);
+    CHECK(active.sampleCount() == 2048u * 1024u);
+
+    // The acquisition frame itself is unchanged and still the taller one.
+    CHECK(acquired.dimensions().aLines == 1174);
+    CHECK(acquired.sampleCount() == 2048u * 1174u);
+
+    // An equal-size prefix is allowed; a larger one is not.
+    const oct::CudaRawFrameView whole = oct::activePrefixView(acquired, acquisitionDims);
+    CHECK(whole.sampleCount() == acquired.sampleCount());
+    CHECK_THROWS(oct::activePrefixView(acquired, {2048, 1175}),
+                 "more A-lines than the frame holds");
+
+    // Mismatched spectral samples are rejected.
+    CHECK_THROWS(oct::activePrefixView(acquired, {1024, 1024}),
+                 "spectral samples do not match");
+}
+
 } // namespace
 
 int main() {
     testValidFrame();
     testInvalidDimensions();
     testDimensionOverflow();
+    testActivePrefixView();
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);

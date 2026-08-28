@@ -61,6 +61,24 @@ RawFrame RawFrame::allocate(FrameDimensions dims) {
     return RawFrame(dims, std::vector<std::uint16_t>(dims.sampleCount(), 0));
 }
 
+CudaRawFrameView activePrefixView(const CudaRawFrameView& frame, FrameDimensions activeDims) {
+    const FrameDimensions frameDims = frame.dimensions();
+
+    if (activeDims.spectralSamples != frameDims.spectralSamples) {
+        throw FrameError("active prefix spectral samples do not match the frame: prefix=" +
+            std::to_string(activeDims.spectralSamples) + ", frame=" +
+            std::to_string(frameDims.spectralSamples));
+    }
+
+    if (activeDims.aLines > frameDims.aLines) {
+        throw FrameError("active prefix asks for more A-lines than the frame holds: prefix=" +
+            std::to_string(activeDims.aLines) + ", frame=" + std::to_string(frameDims.aLines));
+    }
+
+    // Same base pointer, fewer rows. No copy and no allocation.
+    return CudaRawFrameView(frame.data(), activeDims);
+}
+
 FrameStats computeStats(const RawFrame& frame) {
     const std::uint16_t* data = frame.data();
     const std::size_t count = frame.sampleCount();

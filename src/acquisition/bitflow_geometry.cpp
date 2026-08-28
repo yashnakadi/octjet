@@ -49,8 +49,10 @@ void validateBitFlowGeometry(const FrameDimensions& dims, const BitFlowGeometry&
     // frame, which must equal the pipeline's A-line count.
     if (actual.vROIsize != dims.aLines) {
         throw ProcessingError("BitFlow reported unexpected frame height: expected vROIsize " +
-            std::to_string(dims.aLines) + " (--a-lines), got " + std::to_string(actual.vROIsize) +
-            ". The frame height comes from the board's camera configuration file, so select a BFML whose <ysize> matches");
+            std::to_string(dims.aLines) + " acquisition lines (--a-lines plus --flyback-samples), got " +
+            std::to_string(actual.vROIsize) +
+            ". The frame height comes from the board's camera configuration file, so select or edit"
+            " a BFML whose <ysize> equals the full scan cycle");
     }
 
     // This first implementation requires tightly packed rows: no padding.

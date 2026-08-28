@@ -6,22 +6,103 @@
 
 namespace oct {
 
-void validateScanWaveforms(std::size_t aLinesPerFrame, const std::vector<double>& xWaveform,
+
+void validateGalvoScanParameters(const GalvoScanParameters& parameters) {
+    // A forward ramp needs at least two points.
+    if (parameters.activeLines < 2) {
+        throw ProcessingError("galvo scan needs at least 2 active A-lines, got " +
+            std::to_string(parameters.activeLines));
+    }
+
+    // Without flyback samples the cycle would jump from xMax straight back to
+    // xMin in a single camera line.
+    if (parameters.flybackSamples == 0) {
+        throw ProcessingError("galvo scan needs at least one flyback sample");
+    }
+
+    if (!std::isfinite(parameters.xMinVolts) || !std::isfinite(parameters.xMaxVolts) ||
+        !std::isfinite(parameters.yAmplitudeVolts)) {
+        throw ProcessingError("galvo scan voltages must be finite");
+    }
+
+    if (!(parameters.xMinVolts < parameters.xMaxVolts)) {
+        throw ProcessingError("galvo X minimum must be less than X maximum: xMin=" +
+            std::to_string(parameters.xMinVolts) + ", xMax=" + std::to_string(parameters.xMaxVolts));
+    }
+
+    // Restricted to the currently tested envelope, not the MCC's +/-10 V
+    // capability. Smaller scans are fine; larger ones are refused.
+    if (parameters.xMinVolts < kTestedXMinVolts) {
+        throw ProcessingError("galvo X minimum is outside the tested range");
+    }
+
+    if (parameters.xMaxVolts > kTestedXMaxVolts) {
+        throw ProcessingError("galvo X maximum is outside the tested range");
+    }
+
+    if (parameters.yAmplitudeVolts < 0.0) {
+        throw ProcessingError("galvo Y amplitude must not be negative, got " +
+            std::to_string(parameters.yAmplitudeVolts));
+    }
+    if (parameters.yAmplitudeVolts > kTestedYAmplitudeMaxVolts) {
+        throw ProcessingError("galvo Y amplitude is outside the tested range");
+    }
+
+    // activeLines + flybackSamples must not overflow.
+    if (parameters.activeLines > std::numeric_limits<std::size_t>::max() - parameters.flybackSamples) {
+        throw ProcessingError("scan cycle length overflows: activeLines=" +
+            std::to_string(parameters.activeLines) + " + flybackSamples=" +
+            std::to_string(parameters.flybackSamples));
+    }
+}
+
+std::size_t scanCycleSamples(const GalvoScanParameters& parameters) {
+    validateGalvoScanParameters(parameters);
+    return parameters.activeLines + parameters.flybackSamples;
+}
+
+std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
+    const std::size_t cycleSamples = scanCycleSamples(parameters);
+    std::vector<double> waveform(cycleSamples, 0.0);
+
+    const double span = parameters.xMaxVolts - parameters.xMinVolts;
+
+    // Active forward sweep
+    for (std::size_t i = 0; i < parameters.activeLines; i++) {
+        const double t = static_cast<double>(i) / static_cast<double>(parameters.activeLines - 1);
+        waveform[i] = parameters.xMinVolts + span * t;
+    }
+
+    // Flyback
+    for (std::size_t j = 0; j < parameters.flybackSamples; j++) {
+        const double t = static_cast<double>(j + 1) / static_cast<double>(parameters.flybackSamples);
+        waveform[parameters.activeLines + j] = parameters.xMaxVolts - span * t;
+    }
+
+    return waveform;
+}
+
+std::vector<double> buildGalvoYWaveform(const GalvoScanParameters& parameters) {
+    const std::size_t cycleSamples = scanCycleSamples(parameters);
+    return std::vector<double>(cycleSamples, 0.0);
+}
+
+void validateScanWaveforms(std::size_t samplesPerCycle, const std::vector<double>& xWaveform,
     const std::vector<double>& yWaveform, std::size_t bufferedFrames) {
-    if (aLinesPerFrame == 0) {
+    if (samplesPerCycle == 0) {
         throw ProcessingError("A-line per frame cannot be 0");
     }
 
-    if (xWaveform.size() != aLinesPerFrame) {
+    if (xWaveform.size() != samplesPerCycle) {
         throw ProcessingError("X waveform length must match A-lines per frame");
     }
 
-    if (yWaveform.size() != aLinesPerFrame) {
+    if (yWaveform.size() != samplesPerCycle) {
         throw ProcessingError("Y waveform length must match A-lines per frame");
     }
 
     // Non-finite voltages must never reach the galvo drivers.
-    for (std::size_t i = 0; i < aLinesPerFrame; i++) {
+    for (std::size_t i = 0; i < samplesPerCycle; i++) {
         if (!std::isfinite(xWaveform[i])) {
             throw ProcessingError("X waveform contains a non-finite value at line " + std::to_string(i));
         }
@@ -36,23 +117,23 @@ void validateScanWaveforms(std::size_t aLinesPerFrame, const std::vector<double>
 
     // Two channels interleaved, so guard the total element count.
     const std::size_t maximumScans = std::numeric_limits<std::size_t>::max() / 2;
-    if (aLinesPerFrame > maximumScans / bufferedFrames) {
-        throw ProcessingError("scan buffer size overflows: aLinesPerFrame=" +
-            std::to_string(aLinesPerFrame) + " * bufferedFrames=" + std::to_string(bufferedFrames));
+    if (samplesPerCycle > maximumScans / bufferedFrames) {
+        throw ProcessingError("scan buffer size overflows: samplesPerCycle=" +
+            std::to_string(samplesPerCycle) + " * bufferedFrames=" + std::to_string(bufferedFrames));
     }
 }
 
-std::vector<double> buildInterleavedScanBuffer(std::size_t aLinesPerFrame, const std::vector<double>& xWaveform,
+std::vector<double> buildInterleavedScanBuffer(std::size_t samplesPerCycle, const std::vector<double>& xWaveform,
     const std::vector<double>& yWaveform, std::size_t bufferedFrames) {
-    validateScanWaveforms(aLinesPerFrame, xWaveform, yWaveform, bufferedFrames);
+    validateScanWaveforms(samplesPerCycle, xWaveform, yWaveform, bufferedFrames);
 
-    const std::size_t scanCount = aLinesPerFrame * bufferedFrames;
+    const std::size_t scanCount = samplesPerCycle * bufferedFrames;
     std::vector<double> buffer(scanCount * 2, 0.0);
 
     for (std::size_t i = 0; i < scanCount; i++) {
         // The modulo is what keeps the buffer exactly frame periodic: every
-        // block of aLinesPerFrame scans repeats the same waveform.
-        const std::size_t line = i % aLinesPerFrame;
+        // block of samplesPerCycle scans repeats the same waveform.
+        const std::size_t line = i % samplesPerCycle;
         buffer[i * 2] = xWaveform[line];
         buffer[i * 2 + 1] = yWaveform[line];
     }

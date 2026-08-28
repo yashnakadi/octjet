@@ -166,6 +166,147 @@ void testSingleBufferedFrame() {
     CHECK(buffer[3] == 3.5);
 }
 
+
+// --- Galvo scan cycle -------------------------------------------------
+
+oct::GalvoScanParameters testedScan() {
+    oct::GalvoScanParameters scan;
+    scan.activeLines = 1024;
+    scan.flybackSamples = 150;
+    scan.xMinVolts = -1.5;
+    scan.xMaxVolts = 1.5;
+    scan.yAmplitudeVolts = 1.0;
+    return scan;
+}
+
+void testTestedConfiguration() {
+    const oct::GalvoScanParameters scan = testedScan();
+    CHECK(oct::scanCycleSamples(scan) == 1174);
+
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+
+    CHECK(x.size() == 1174);
+    CHECK(y.size() == 1174);
+
+    // Endpoints are exact.
+    CHECK(x[0] == -1.5);
+    CHECK(x[1023] == 1.5);
+    CHECK(x[1173] == -1.5);
+
+    // Y is parked at 0 V everywhere in repeated B-scan mode.
+    bool allZero = true;
+    for (std::size_t i = 0; i < y.size(); i++) {
+        if (y[i] != 0.0) {
+            allZero = false;
+        }
+    }
+    CHECK(allZero);
+}
+
+void testForwardScanMonotonic() {
+    const std::vector<double> x = oct::buildGalvoXWaveform(testedScan());
+    bool rising = true;
+    for (std::size_t i = 0; i + 1 < 1024; i++) {
+        if (!(x[i + 1] > x[i])) {
+            rising = false;
+        }
+    }
+    CHECK(rising);
+}
+
+void testFlybackMonotonic() {
+    const std::vector<double> x = oct::buildGalvoXWaveform(testedScan());
+    // Strictly falling from the last active sample through the whole flyback.
+    bool falling = true;
+    for (std::size_t i = 1023; i + 1 < 1174; i++) {
+        if (!(x[i + 1] < x[i])) {
+            falling = false;
+        }
+    }
+    CHECK(falling);
+}
+
+void testNoWrapDiscontinuity() {
+    const std::vector<double> x = oct::buildGalvoXWaveform(testedScan());
+    // The cycle ends exactly where the next one begins, so repeating the
+    // buffer produces no jump.
+    CHECK(x[x.size() - 1] == x[0]);
+}
+
+void testFlybackDoesNotDuplicateMax() {
+    const std::vector<double> x = oct::buildGalvoXWaveform(testedScan());
+    // Sample 1024 is the first flyback point and must already be below xMax.
+    CHECK(x[1024] < x[1023]);
+    CHECK(x[1024] < 1.5);
+}
+
+void testGalvoParameterValidation() {
+    oct::GalvoScanParameters scan = testedScan();
+
+    // Too few active lines for a ramp.
+    scan = testedScan(); scan.activeLines = 1;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "at least 2 active");
+
+    // No flyback would mean an instantaneous xMax -> xMin jump.
+    scan = testedScan(); scan.flybackSamples = 0;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "at least one flyback");
+
+    // Inverted or degenerate X range.
+    scan = testedScan(); scan.xMinVolts = 1.5; scan.xMaxVolts = -1.5;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "less than X maximum");
+    scan = testedScan(); scan.xMinVolts = 0.5; scan.xMaxVolts = 0.5;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "less than X maximum");
+
+    // Outside the tested envelope.
+    scan = testedScan(); scan.xMinVolts = -1.6;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "X minimum is outside the tested envelope");
+    scan = testedScan(); scan.xMaxVolts = 1.6;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "X maximum is outside the tested envelope");
+
+    // Y amplitude bounds.
+    scan = testedScan(); scan.yAmplitudeVolts = -0.1;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "must not be negative");
+    scan = testedScan(); scan.yAmplitudeVolts = 1.1;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "Y amplitude is outside the tested envelope");
+
+    // Non-finite voltages.
+    scan = testedScan(); scan.xMinVolts = std::numeric_limits<double>::quiet_NaN();
+    CHECK_THROWS(oct::scanCycleSamples(scan), "must be finite");
+    scan = testedScan(); scan.xMaxVolts = std::numeric_limits<double>::infinity();
+    CHECK_THROWS(oct::scanCycleSamples(scan), "must be finite");
+
+    // activeLines + flybackSamples overflow.
+    scan = testedScan();
+    scan.activeLines = std::numeric_limits<std::size_t>::max();
+    scan.flybackSamples = 150;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "overflows");
+
+    // A smaller-than-tested scan is explicitly allowed.
+    scan = testedScan(); scan.xMinVolts = -0.5; scan.xMaxVolts = 0.5;
+    CHECK(oct::scanCycleSamples(scan) == 1174);
+}
+
+void testSmallCycleExactValues() {
+    // 4 active + 2 flyback over -1 .. +1 gives values that can be checked by
+    // hand: active 0, 1/3, 2/3, 1 of the span; flyback halfway then home.
+    oct::GalvoScanParameters scan;
+    scan.activeLines = 4;
+    scan.flybackSamples = 2;
+    scan.xMinVolts = -1.0;
+    scan.xMaxVolts = 1.0;
+    scan.yAmplitudeVolts = 0.0;
+
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+    CHECK(x.size() == 6);
+    CHECK(std::fabs(x[0] - (-1.0)) < 1e-12);
+    CHECK(std::fabs(x[1] - (-1.0 / 3.0)) < 1e-12);
+    CHECK(std::fabs(x[2] - (1.0 / 3.0)) < 1e-12);
+    CHECK(std::fabs(x[3] - 1.0) < 1e-12);
+    CHECK(std::fabs(x[4] - 0.0) < 1e-12);   // halfway back
+    CHECK(std::fabs(x[5] - (-1.0)) < 1e-12); // home
+}
+
 } // namespace
 
 int main() {
@@ -176,6 +317,13 @@ int main() {
     testInterleavedLayout();
     testBufferIsFramePeriodic();
     testSingleBufferedFrame();
+    testTestedConfiguration();
+    testForwardScanMonotonic();
+    testFlybackMonotonic();
+    testNoWrapDiscontinuity();
+    testFlybackDoesNotDuplicateMax();
+    testGalvoParameterValidation();
+    testSmallCycleExactValues();
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);

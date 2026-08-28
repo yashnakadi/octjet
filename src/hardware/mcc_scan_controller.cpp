@@ -25,16 +25,16 @@ constexpr double kNominalRateHz = 100000.0;
 
 } // namespace
 
-MccScanController::MccScanController(std::size_t aLinesPerFrame, const std::vector<double>& xWaveform,
+MccScanController::MccScanController(std::size_t scanCycleSamples, const std::vector<double>& xWaveform,
     const std::vector<double>& yWaveform, std::size_t bufferedFrames)
-    : aLinesPerFrame_(aLinesPerFrame),
+    : scanCycleSamples_(scanCycleSamples),
     bufferedFrames_(bufferedFrames),
     device_(0),
     connected_(false),
     running_(false) {
     // Validates and lays out the frame-periodic interleaved buffer. Throws
     // before any hardware is touched if the scan configuration is unusable.
-    buffer_ = buildInterleavedScanBuffer(aLinesPerFrame_, xWaveform, yWaveform, bufferedFrames_);
+    buffer_ = buildInterleavedScanBuffer(scanCycleSamples_, xWaveform, yWaveform, bufferedFrames_);
 
     try {
         DaqDeviceDescriptor descriptors[kMaxDeviceCount];

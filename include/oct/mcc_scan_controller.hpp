@@ -21,7 +21,7 @@ namespace oct {
 // AO channel 0 carries X and channel 1 carries Y.
 class MccScanController {
 private:
-    std::size_t aLinesPerFrame_;
+    std::size_t scanCycleSamples_;
     std::size_t bufferedFrames_;
     std::vector<double> buffer_;
 
@@ -32,8 +32,7 @@ private:
     void releaseEverything() noexcept;
 
 public:
-    // Validates the waveforms, builds the frame-periodic host buffer, then opens and connects the device.
-    MccScanController(std::size_t aLinesPerFrame, const std::vector<double>& xWaveform, const std::vector<double>& yWaveform,
+    MccScanController(std::size_t scanCycleSamples, const std::vector<double>& xWaveform, const std::vector<double>& yWaveform,
         std::size_t bufferedFrames = 10);
     ~MccScanController();
     MccScanController(const MccScanController&) = delete;
@@ -41,9 +40,9 @@ public:
     MccScanController(MccScanController&&) = delete;
     MccScanController& operator=(MccScanController&&) = delete;
 
-    std::size_t aLinesPerFrame() const noexcept { return aLinesPerFrame_; }
+    std::size_t scanCycleSamples() const noexcept { return scanCycleSamples_; }
     std::size_t bufferedFrames() const noexcept { return bufferedFrames_; }
-    std::size_t scanCount() const noexcept { return aLinesPerFrame_ * bufferedFrames_; }
+    std::size_t scanCount() const noexcept { return scanCycleSamples_ * bufferedFrames_; }
 
     // Starts the continuous, externally clocked AO scan. The device then
     // waits at waveform sample 0 until XDPCR is clocked.

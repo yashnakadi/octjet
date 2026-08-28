@@ -14,6 +14,7 @@
 
 #include "oct/oct_pipeline.hpp"
 #include "oct/raw_frame.hpp"
+#include "oct/scan_waveform.hpp"
 #include "oct/spectral_window.hpp"
 #include "oct/version.hpp"
 
@@ -57,7 +58,9 @@ void printUsage(std::FILE* out) {
     std::fprintf(out,
                  "usage:\n"
                  "  oct_cli --calibration <calibration.csv> --background <background.txt> \\\n"
-                 "          --spectral-samples 2048 --a-lines <N> --c2 <value> --c3 <value>\n"
+                 "          --spectral-samples 2048 --a-lines <N> --c2 <value> --c3 <value> \\\n"
+                 "          --x-min <volts> --x-max <volts> --y-amplitude <volts> \\\n"
+                 "          --flyback-samples <N>\n"
                  "\n"
                  "  Runs live BitFlow Axion acquisition with CUDA OCT processing until\n"
                  "  Ctrl+C. Arguments must appear in exactly this order.\n"
@@ -65,7 +68,13 @@ void printUsage(std::FILE* out) {
                  "  --spectral-samples must be 2048 for this camera.\n"
                  "  --a-lines must match the frame height BitFlow reports (for example\n"
                  "  1024 or 2048). The height comes from the board's camera configuration\n"
-                 "  file, so a mismatch is reported and rejected rather than adapted.\n");
+                 "  file, so a mismatch is reported and rejected rather than adapted.\n"
+                 "\n"
+                 "  --a-lines is the useful B-scan A-line count. --flyback-samples adds the\n"
+                 "  camera lines used to return X to its start, so the camera frame must be\n"
+                 "  --a-lines plus --flyback-samples lines tall.\n"
+                 "  X must stay within [-1.5, +1.5] V and Y amplitude within [0, 1.0] V:\n"
+                 "  the currently tested galvo envelope.\n");
 }
 
 bool parseSize(const char* text, std::size_t& out) {
@@ -79,6 +88,25 @@ bool parseSize(const char* text, std::size_t& out) {
         return false;
     }
     out = static_cast<std::size_t>(value);
+    return true;
+}
+
+// Parses a finite double; rejects null, empty, trailing junk, NaN, infinity,
+// and range errors. Negative values such as -1.5 are accepted.
+bool parseFiniteDouble(const char* text, double& out) {
+    if (text == nullptr || *text == '\0') {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const double value = std::strtod(text, &end);
+    if (errno != 0 || end == text || *end != '\0') {
+        return false;
+    }
+    if (!std::isfinite(value)) {
+        return false;
+    }
+    out = value;
     return true;
 }
 
@@ -110,6 +138,10 @@ int main(int argc, char** argv) {
     argv[7]  = "--a-lines"          argv[8]  = 1024
     argv[9]  = "--c2"               argv[10] = 0
     argv[11] = "--c3"               argv[12] = 0
+    argv[13] = "--x-min"            argv[14] = -1.5
+    argv[15] = "--x-max"            argv[16] = 1.5
+    argv[17] = "--y-amplitude"      argv[18] = 1.0
+    argv[19] = "--flyback-samples"  argv[20] = 150
     */
 
     if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0)) {
@@ -117,7 +149,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    if (argc != 13) {
+    if (argc != 21) {
         std::fprintf(stderr, "error: invalid arguments\n");
         printUsage(stderr);
         return 2;
@@ -175,11 +207,65 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (std::strcmp(argv[13], "--x-min") != 0) {
+        std::fprintf(stderr, "error: expected --x-min\n");
+        return 2;
+    }
+    double xMinVolts = 0.0;
+    if (!parseFiniteDouble(argv[14], xMinVolts)) {
+        std::fprintf(stderr, "error: invalid --x-min value '%s'\n", argv[14]);
+        return 2;
+    }
+
+    if (std::strcmp(argv[15], "--x-max") != 0) {
+        std::fprintf(stderr, "error: expected --x-max\n");
+        return 2;
+    }
+    double xMaxVolts = 0.0;
+    if (!parseFiniteDouble(argv[16], xMaxVolts)) {
+        std::fprintf(stderr, "error: invalid --x-max value '%s'\n", argv[16]);
+        return 2;
+    }
+
+    if (std::strcmp(argv[17], "--y-amplitude") != 0) {
+        std::fprintf(stderr, "error: expected --y-amplitude\n");
+        return 2;
+    }
+    double yAmplitudeVolts = 0.0;
+    if (!parseFiniteDouble(argv[18], yAmplitudeVolts)) {
+        std::fprintf(stderr, "error: invalid --y-amplitude value '%s'\n", argv[18]);
+        return 2;
+    }
+
+    if (std::strcmp(argv[19], "--flyback-samples") != 0) {
+        std::fprintf(stderr, "error: expected --flyback-samples\n");
+        return 2;
+    }
+    std::size_t flybackSamples = 0;
+    if (!parseSize(argv[20], flybackSamples)) {
+        std::fprintf(stderr, "error: invalid --flyback-samples value '%s'\n", argv[20]);
+        return 2;
+    }
+
     try {
-        const oct::FrameDimensions dims{spectralSamples, aLines};
+        // --a-lines is the ACTIVE B-scan line count.
+        const std::size_t activeLines = aLines;
+
+        oct::GalvoScanParameters scan;
+        scan.activeLines = activeLines;
+        scan.flybackSamples = flybackSamples;
+        scan.xMinVolts = xMinVolts;
+        scan.xMaxVolts = xMaxVolts;
+        scan.yAmplitudeVolts = yAmplitudeVolts;
+
+        // Rejects anything outside the tested envelope, and overflow.
+        const std::size_t cycleSamples = oct::scanCycleSamples(scan);
+
+        const oct::FrameDimensions processingDims{spectralSamples, activeLines};
+        const oct::FrameDimensions acquisitionDims{spectralSamples, cycleSamples};
 
         // Reject an unusable geometry before opening the camera.
-        oct::validateBitFlowDimensions(dims);
+        oct::validateBitFlowDimensions(acquisitionDims);
 
         // --- One-time initialization -------------------------------------
         // Calibration, background, window, dispersion, the pipeline, and the
@@ -190,13 +276,13 @@ int main(int argc, char** argv) {
         const oct::SpectralWindow window = oct::SpectralWindow::hann(spectralSamples);
         const oct::DispersionCoefficients dispersion(c2, c3);
 
-        oct::CudaOctPipeline pipeline = oct::CudaOctPipeline(dims, background, interpolationMap, window, dispersion);
+        oct::CudaOctPipeline pipeline = oct::CudaOctPipeline(processingDims, background, interpolationMap, window, dispersion);
 
-        const std::vector<double> xWaveform(aLines, 0.0);
-        const std::vector<double> yWaveform(aLines, 0.0);
-        oct::MccScanController scanController(aLines, xWaveform, yWaveform);
+        const std::vector<double> xWaveform = oct::buildGalvoXWaveform(scan);
+        const std::vector<double> yWaveform = oct::buildGalvoYWaveform(scan);
+        oct::MccScanController scanController(cycleSamples, xWaveform, yWaveform);
 
-        oct::BitFlowFrameSource source(0, dims);
+        oct::BitFlowFrameSource source(0, acquisitionDims);
 
         std::printf("%s %s\n", oct::kEngineName, oct::kEngineVersion);
         std::printf("calibration: %s\n", calibrationPath);
@@ -204,16 +290,30 @@ int main(int argc, char** argv) {
         std::printf("spectral samples: %zu\n", spectralSamples);
         std::printf("a-lines: %zu\n", aLines);
         std::printf("depth bins: %zu\n", pipeline.depthBins());
+        std::printf("Galvo scan:\n");
+        std::printf("  active A-lines: %zu\n", scan.activeLines);
+        std::printf("  flyback samples: %zu\n", scan.flybackSamples);
+        std::printf("  total acquisition lines: %zu\n", cycleSamples);
+        std::printf("  X minimum: %.3f V\n", scan.xMinVolts);
+        std::printf("  X maximum: %.3f V\n", scan.xMaxVolts);
+        std::printf("  Y position: 0.000 V\n");
+        std::printf("  Y amplitude limit: %.3f V\n", scan.yAmplitudeVolts);
+        std::printf("  volume Y stepping: not enabled\n");
+        std::printf("  scan mode: repeated B-scan\n");
+        std::printf("OCT processing:\n");
+        std::printf("  acquired lines/frame: %zu\n", cycleSamples);
+        std::printf("  processed lines/frame: %zu\n", scan.activeLines);
+        std::printf("  ignored flyback lines: %zu\n", scan.flybackSamples);
         std::printf("dispersion c2: %.6g\n", static_cast<double>(dispersion.c2()));
         std::printf("dispersion c3: %.6g\n", static_cast<double>(dispersion.c3()));
         std::printf("dma buffers: %zu\n", source.bufferCount());
         std::printf("frame bytes: %zu\n", source.frameBytes());
 
-        std::printf("MCC scan controller:\n");
-        std::printf("  A-lines/frame: %zu\n", scanController.aLinesPerFrame());
+        std::printf("MCC:\n");
+        std::printf("  AO0: X\n");
+        std::printf("  AO1: Y\n");
+        std::printf("  scan cycle samples: %zu\n", scanController.scanCycleSamples());
         std::printf("  buffered frames: %zu\n", scanController.bufferedFrames());
-        std::printf("  X waveform: 0 V\n");
-        std::printf("  Y waveform: 0 V\n");
         std::printf("  clock: external XDPCR\n");
         std::printf("  transfer: block I/O\n");
 
@@ -227,9 +327,9 @@ int main(int argc, char** argv) {
         // --- Display setup (once, before the loop) -------------------------
         // One reusable host buffer for the downloaded image; never resized or
         // reallocated inside the loop.
-        std::vector<float> displayBuffer(dims.aLines * pipeline.depthBins());
+        std::vector<float> displayBuffer(processingDims.aLines * pipeline.depthBins());
 
-        cv::Mat sourceImage(static_cast<int>(dims.aLines), static_cast<int>(pipeline.depthBins()), 
+        cv::Mat sourceImage(static_cast<int>(processingDims.aLines), static_cast<int>(pipeline.depthBins()), 
             CV_32F, displayBuffer.data());
 
         cv::Mat bscan;
@@ -309,7 +409,11 @@ int main(int argc, char** argv) {
             // returns, that read has completed, so BitFlow may safely reuse
             // the ring slot on a later pass. Nothing retains the
             // CudaRawFrameView beyond this call.
-            pipeline.processToDevice(acquired.frame);
+            // Each acquired frame holds the whole scan cycle, but only the
+            // first activeLines rows are the B-scan.
+            const oct::CudaRawFrameView activeFrame = oct::activePrefixView(acquired.frame, processingDims);
+
+            pipeline.processToDevice(activeFrame);
 
             const auto endTime = std::chrono::steady_clock::now();
             const double milliseconds = std::chrono::duration<double, std::milli>(endTime - startTime).count();
