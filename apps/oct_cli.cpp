@@ -3,7 +3,6 @@
 //           -> CudaRawFrameView -> CudaOctPipeline -> DeviceImageBuffer
 //           -> OpenCV grayscale B-scan window
 
-#include "oct/background_file.hpp"
 #include "oct/bitflow_frame_source.hpp"
 #include "oct/bitflow_geometry.hpp"
 #include "oct/calibration_csv.hpp"
@@ -59,7 +58,7 @@ constexpr std::uint64_t kMccStatusEveryNthFrame = 100;
 void printUsage(std::FILE* out) {
     std::fprintf(out,
                  "usage:\n"
-                 "  oct_cli --calibration <calibration.csv> --background <background.txt> \\\n"
+                 "  oct_cli --calibration <calibration.csv> \\\n"
                  "          --spectral-samples 2048 --a-lines <N> --c2 <value> --c3 <value> \\\n"
                  "          --x-min <volts> --x-max <volts> --y-amplitude <volts> \\\n"
                  "          --flyback-samples <N>\n"
@@ -135,15 +134,14 @@ bool parseFiniteFloat(const char* text, float& out) {
 int main(int argc, char** argv) {
     /*
     argv[1]  = "--calibration"      argv[2]  = calibration.csv
-    argv[3]  = "--background"       argv[4]  = background.txt
-    argv[5]  = "--spectral-samples" argv[6]  = 2048
-    argv[7]  = "--a-lines"          argv[8]  = 1024
-    argv[9]  = "--c2"               argv[10] = 0
-    argv[11] = "--c3"               argv[12] = 0
-    argv[13] = "--x-min"            argv[14] = -1.5
-    argv[15] = "--x-max"            argv[16] = 1.5
-    argv[17] = "--y-amplitude"      argv[18] = 1.0
-    argv[19] = "--flyback-samples"  argv[20] = 150
+    argv[3]  = "--spectral-samples" argv[4]  = 2048
+    argv[5]  = "--a-lines"          argv[6]  = 1024
+    argv[7]  = "--c2"               argv[8]  = 0
+    argv[9]  = "--c3"               argv[10] = 0
+    argv[11] = "--x-min"            argv[12] = -1.5
+    argv[13] = "--x-max"            argv[14] = 1.5
+    argv[15] = "--y-amplitude"      argv[16] = 1.0
+    argv[17] = "--flyback-samples"  argv[18] = 150
     */
 
     if (argc == 2 && (std::strcmp(argv[1], "--help") == 0 || std::strcmp(argv[1], "-h") == 0)) {
@@ -151,7 +149,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    if (argc != 21) {
+    if (argc != 19) {
         std::fprintf(stderr, "error: invalid arguments\n");
         printUsage(stderr);
         return 2;
@@ -163,89 +161,83 @@ int main(int argc, char** argv) {
     }
     const char* calibrationPath = argv[2];
 
-    if (std::strcmp(argv[3], "--background") != 0) {
-        std::fprintf(stderr, "error: expected --background\n");
-        return 2;
-    }
-    const char* backgroundPath = argv[4];
-
-    if (std::strcmp(argv[5], "--spectral-samples") != 0) {
+    if (std::strcmp(argv[3], "--spectral-samples") != 0) {
         std::fprintf(stderr, "error: expected --spectral-samples\n");
         return 2;
     }
     std::size_t spectralSamples = 0;
-    if (!parseSize(argv[6], spectralSamples)) {
-        std::fprintf(stderr, "error: invalid --spectral-samples value '%s'\n", argv[6]);
+    if (!parseSize(argv[4], spectralSamples)) {
+        std::fprintf(stderr, "error: invalid --spectral-samples value '%s'\n", argv[4]);
         return 2;
     }
 
-    if (std::strcmp(argv[7], "--a-lines") != 0) {
+    if (std::strcmp(argv[5], "--a-lines") != 0) {
         std::fprintf(stderr, "error: expected --a-lines\n");
         return 2;
     }
     std::size_t aLines = 0;
-    if (!parseSize(argv[8], aLines)) {
-        std::fprintf(stderr, "error: invalid --a-lines value '%s'\n", argv[8]);
+    if (!parseSize(argv[6], aLines)) {
+        std::fprintf(stderr, "error: invalid --a-lines value '%s'\n", argv[6]);
         return 2;
     }
 
-    if (std::strcmp(argv[9], "--c2") != 0) {
+    if (std::strcmp(argv[7], "--c2") != 0) {
         std::fprintf(stderr, "error: expected --c2\n");
         return 2;
     }
     float c2 = 0.0f;
-    if (!parseFiniteFloat(argv[10], c2)) {
-        std::fprintf(stderr, "error: invalid --c2 value '%s'\n", argv[10]);
+    if (!parseFiniteFloat(argv[8], c2)) {
+        std::fprintf(stderr, "error: invalid --c2 value '%s'\n", argv[8]);
         return 2;
     }
 
-    if (std::strcmp(argv[11], "--c3") != 0) {
+    if (std::strcmp(argv[9], "--c3") != 0) {
         std::fprintf(stderr, "error: expected --c3\n");
         return 2;
     }
     float c3 = 0.0f;
-    if (!parseFiniteFloat(argv[12], c3)) {
-        std::fprintf(stderr, "error: invalid --c3 value '%s'\n", argv[12]);
+    if (!parseFiniteFloat(argv[10], c3)) {
+        std::fprintf(stderr, "error: invalid --c3 value '%s'\n", argv[10]);
         return 2;
     }
 
-    if (std::strcmp(argv[13], "--x-min") != 0) {
+    if (std::strcmp(argv[11], "--x-min") != 0) {
         std::fprintf(stderr, "error: expected --x-min\n");
         return 2;
     }
     double xMinVolts = 0.0;
-    if (!parseFiniteDouble(argv[14], xMinVolts)) {
-        std::fprintf(stderr, "error: invalid --x-min value '%s'\n", argv[14]);
+    if (!parseFiniteDouble(argv[12], xMinVolts)) {
+        std::fprintf(stderr, "error: invalid --x-min value '%s'\n", argv[12]);
         return 2;
     }
 
-    if (std::strcmp(argv[15], "--x-max") != 0) {
+    if (std::strcmp(argv[13], "--x-max") != 0) {
         std::fprintf(stderr, "error: expected --x-max\n");
         return 2;
     }
     double xMaxVolts = 0.0;
-    if (!parseFiniteDouble(argv[16], xMaxVolts)) {
-        std::fprintf(stderr, "error: invalid --x-max value '%s'\n", argv[16]);
+    if (!parseFiniteDouble(argv[14], xMaxVolts)) {
+        std::fprintf(stderr, "error: invalid --x-max value '%s'\n", argv[14]);
         return 2;
     }
 
-    if (std::strcmp(argv[17], "--y-amplitude") != 0) {
+    if (std::strcmp(argv[15], "--y-amplitude") != 0) {
         std::fprintf(stderr, "error: expected --y-amplitude\n");
         return 2;
     }
     double yAmplitudeVolts = 0.0;
-    if (!parseFiniteDouble(argv[18], yAmplitudeVolts)) {
-        std::fprintf(stderr, "error: invalid --y-amplitude value '%s'\n", argv[18]);
+    if (!parseFiniteDouble(argv[16], yAmplitudeVolts)) {
+        std::fprintf(stderr, "error: invalid --y-amplitude value '%s'\n", argv[16]);
         return 2;
     }
 
-    if (std::strcmp(argv[19], "--flyback-samples") != 0) {
+    if (std::strcmp(argv[17], "--flyback-samples") != 0) {
         std::fprintf(stderr, "error: expected --flyback-samples\n");
         return 2;
     }
     std::size_t flybackSamples = 0;
-    if (!parseSize(argv[20], flybackSamples)) {
-        std::fprintf(stderr, "error: invalid --flyback-samples value '%s'\n", argv[20]);
+    if (!parseSize(argv[18], flybackSamples)) {
+        std::fprintf(stderr, "error: invalid --flyback-samples value '%s'\n", argv[18]);
         return 2;
     }
 
@@ -270,15 +262,14 @@ int main(int argc, char** argv) {
         oct::validateBitFlowDimensions(acquisitionDims);
 
         // --- One-time initialization -------------------------------------
-        // Calibration, background, window, dispersion, the pipeline, and the
+        // Calibration, window, dispersion, the pipeline, and the
         // acquisition buffers are all built exactly once, before the loop.
         const std::vector<double> phase = oct::readCalibrationCsv(calibrationPath, spectralSamples);
         const oct::InterpolationMap interpolationMap = oct::buildInterpolationMap(phase);
-        const oct::BackgroundSpectrum background = oct::readBackgroundFile(backgroundPath, spectralSamples);
         const oct::SpectralWindow window = oct::SpectralWindow::hann(spectralSamples);
         const oct::DispersionCoefficients dispersion(c2, c3);
 
-        oct::CudaOctPipeline pipeline = oct::CudaOctPipeline(processingDims, background, interpolationMap, window, dispersion);
+        oct::CudaOctPipeline pipeline = oct::CudaOctPipeline(processingDims, interpolationMap, window, dispersion);
 
         const std::vector<double> xWaveform = oct::buildGalvoXWaveform(scan);
         const std::vector<double> yWaveform = oct::buildGalvoYWaveform(scan);
@@ -288,7 +279,7 @@ int main(int argc, char** argv) {
 
         std::printf("%s %s\n", oct::kEngineName, oct::kEngineVersion);
         std::printf("calibration: %s\n", calibrationPath);
-        std::printf("background: %s\n", backgroundPath);
+        std::printf("background: per-frame mean spectrum\n");
         std::printf("spectral samples: %zu\n", spectralSamples);
         std::printf("a-lines: %zu\n", aLines);
         std::printf("depth bins: %zu\n", pipeline.depthBins());

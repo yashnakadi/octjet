@@ -9,77 +9,114 @@ namespace oct {
 
 namespace {
 
-const char* const kContext = "CUDA background subtraction";
+const char* const kContext = "CUDA mean-spectrum subtraction";
 
-__global__ void subtractBackgroundKernel(const std::uint16_t* raw,
-                                         const float* background,
-                                         float* output,
-                                         std::size_t sampleCount,
-                                         std::size_t spectralSamples) {
-    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (i < sampleCount) {
-        output[i] = static_cast<float>(raw[i]) - background[i % spectralSamples];
+constexpr unsigned int kThreadsPerBlock = 256;
+
+// Computes the mean spectrum of one frame.
+__global__ void meanSpectrumKernel(const std::uint16_t* raw, float* meanSpectrum, std::size_t spectralSamples,
+    std::size_t aLines) {
+    extern __shared__ float partialSums[];
+
+    const std::size_t k = static_cast<std::size_t>(blockIdx.x);
+    const unsigned int thread = threadIdx.x;
+
+    float sum = 0.0f;
+    for (std::size_t aLine = thread; aLine < aLines; aLine += blockDim.x) {
+        sum += static_cast<float>(raw[aLine * spectralSamples + k]);
+    }
+    partialSums[thread] = sum;
+    __syncthreads();
+
+    // Tree reduction within the block.
+    for (unsigned int stride = blockDim.x / 2; stride > 0; stride /= 2) {
+        if (thread < stride) {
+            partialSums[thread] += partialSums[thread + stride];
+        }
+        __syncthreads();
+    }
+
+    if (thread == 0) {
+        meanSpectrum[k] = partialSums[0] / static_cast<float>(aLines);
     }
 }
 
-} // namespace
+// Subtracts the mean spectrum: one thread per raw sample.
+__global__ void subtractMeanSpectrumKernel(const std::uint16_t* raw, const float* meanSpectrum, float* output,
+    std::size_t sampleCount, std::size_t spectralSamples) {
+    const std::size_t i = static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i < sampleCount) {
+        output[i] = static_cast<float>(raw[i]) - meanSpectrum[i % spectralSamples];
+    }
+}
 
-namespace {
+FrameDimensions validateSubtractorSetup(FrameDimensions dims) {
+    (void)dims.sampleCount();
 
-// Validates the fixed configuration before any device buffer is allocated.
-FrameDimensions validateSubtractorSetup(FrameDimensions dims, const BackgroundSpectrum& background) {
-    validateBackgroundSubtraction(dims, background);
+    // One block per spectral sample, so the count must fit the grid dimension.
+    if (dims.spectralSamples > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw ProcessingError("spectralSamples too large for one block per spectral sample: " +
+            std::to_string(dims.spectralSamples));
+    }
+
+    const std::size_t maximumFloatCount = std::numeric_limits<std::size_t>::max() / sizeof(float);
+    if (dims.spectralSamples > maximumFloatCount) {
+        throw ProcessingError("mean spectrum byte count overflows: spectralSamples=" +
+            std::to_string(dims.spectralSamples));
+    }
+
     return dims;
 }
 
 } // namespace
 
-CudaBackgroundSubtractor::CudaBackgroundSubtractor(FrameDimensions dims, const BackgroundSpectrum& background)
-    : dims_(validateSubtractorSetup(dims, background)),
+CudaMeanSpectrumSubtractor::CudaMeanSpectrumSubtractor(FrameDimensions dims)
+    : dims_(validateSubtractorSetup(dims)),
     sampleCount_(dims_.sampleCount()),
-    dBackground_(kContext, dims_.spectralSamples * sizeof(float)) {
-    const cudaError_t errorCode = cudaMemcpy(dBackground_.get(), background.data(),
-                                             dims_.spectralSamples * sizeof(float),
-                                             cudaMemcpyHostToDevice);
-    if (errorCode != cudaSuccess) {
-        cuda_helpers::throwCuda(kContext, "upload background", errorCode);
-    }
-}
+    dMeanSpectrum_(kContext, dims_.spectralSamples * sizeof(float)) {}
 
-void CudaBackgroundSubtractor::subtract(CudaRawFrameView frame, DeviceFrameBuffer& output) {
-    if (frame.dimensions().spectralSamples != dims_.spectralSamples || frame.dimensions().aLines != dims_.aLines) {
+CudaMeanSpectrumSubtractor::~CudaMeanSpectrumSubtractor() = default;
+
+void CudaMeanSpectrumSubtractor::subtract(CudaRawFrameView frame, DeviceFrameBuffer& output) {
+    const FrameDimensions frameDims = frame.dimensions();
+    if (frameDims.spectralSamples != dims_.spectralSamples || frameDims.aLines != dims_.aLines) {
         throw ProcessingError(
             "frame dimensions do not match preallocated CUDA buffers: frame=" +
-            std::to_string(frame.dimensions().spectralSamples) + "x" +
-            std::to_string(frame.dimensions().aLines) + ", buffers=" +
-            std::to_string(dims_.spectralSamples) + "x" +
-            std::to_string(dims_.aLines));
+            std::to_string(frameDims.spectralSamples) + "x" +
+            std::to_string(frameDims.aLines) + ", buffers=" +
+            std::to_string(dims_.spectralSamples) + "x" + std::to_string(dims_.aLines));
     }
 
     const FrameDimensions outputDims = output.dimensions();
     if (outputDims.spectralSamples != dims_.spectralSamples || outputDims.aLines != dims_.aLines) {
         throw ProcessingError(
-            "output device buffer dimensions do not match preallocated CUDA buffers: "
-            "output=" +
+            "output device buffer dimensions do not match preallocated CUDA buffers: output=" +
             std::to_string(outputDims.spectralSamples) + "x" +
             std::to_string(outputDims.aLines) + ", buffers=" +
-            std::to_string(dims_.spectralSamples) + "x" +
-            std::to_string(dims_.aLines));
+            std::to_string(dims_.spectralSamples) + "x" + std::to_string(dims_.aLines));
     }
 
-    constexpr unsigned int kThreads = 256;
-    const std::size_t blocks = (sampleCount_ + kThreads - 1) / kThreads;
-    if (blocks > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        throw ProcessingError("frame too large for one-thread-per-sample launch");
-    }
-    subtractBackgroundKernel<<<static_cast<unsigned int>(blocks), kThreads>>>(
-        frame.data(),
-        static_cast<const float*>(dBackground_.get()),
-        output.deviceData(),
-        sampleCount_, dims_.spectralSamples);
+    const unsigned int meanBlocks = static_cast<unsigned int>(dims_.spectralSamples);
+    const std::size_t sharedBytes = kThreadsPerBlock * sizeof(float);
+
+    meanSpectrumKernel<<<meanBlocks, kThreadsPerBlock, sharedBytes>>>(
+        frame.data(), static_cast<float*>(dMeanSpectrum_.get()), dims_.spectralSamples, dims_.aLines);
     cudaError_t errorCode = cudaGetLastError();
     if (errorCode != cudaSuccess) {
-        cuda_helpers::throwCuda(kContext, "kernel launch", errorCode);
+        cuda_helpers::throwCuda(kContext, "mean spectrum kernel launch", errorCode);
+    }
+
+    const std::size_t subtractBlocks = (sampleCount_ + kThreadsPerBlock - 1) / kThreadsPerBlock;
+    if (subtractBlocks > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw ProcessingError("frame too large for one-thread-per-sample launch");
+    }
+
+    subtractMeanSpectrumKernel<<<static_cast<unsigned int>(subtractBlocks), kThreadsPerBlock>>>(
+        frame.data(), static_cast<const float*>(dMeanSpectrum_.get()), output.deviceData(), sampleCount_,
+        dims_.spectralSamples);
+    errorCode = cudaGetLastError();
+    if (errorCode != cudaSuccess) {
+        cuda_helpers::throwCuda(kContext, "subtraction kernel launch", errorCode);
     }
 
     errorCode = cudaDeviceSynchronize();
@@ -88,6 +125,20 @@ void CudaBackgroundSubtractor::subtract(CudaRawFrameView frame, DeviceFrameBuffe
     }
 }
 
-CudaBackgroundSubtractor::~CudaBackgroundSubtractor() = default;
+void CudaMeanSpectrumSubtractor::downloadMeanSpectrum(float* output, std::size_t outputCount) const {
+    if (output == nullptr) {
+        throw ProcessingError("mean spectrum output buffer must not be null");
+    }
+    if (outputCount != dims_.spectralSamples) {
+        throw ProcessingError("mean spectrum output size does not match: expected " +
+            std::to_string(dims_.spectralSamples) + " floats, got " + std::to_string(outputCount));
+    }
+
+    const cudaError_t errorCode =
+        cudaMemcpy(output, dMeanSpectrum_.get(), dims_.spectralSamples * sizeof(float), cudaMemcpyDeviceToHost);
+    if (errorCode != cudaSuccess) {
+        cuda_helpers::throwCuda(kContext, "download mean spectrum", errorCode);
+    }
+}
 
 } // namespace oct

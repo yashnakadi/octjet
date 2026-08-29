@@ -11,8 +11,6 @@
 
 namespace oct {
 
-// Background (reference) spectrum: one float per spectral sample k,
-// shared by every A-line of a frame.
 class BackgroundSpectrum {
 private:
     std::vector<float> values_;
@@ -28,43 +26,29 @@ public:
     float value(std::size_t k) const;
 };
 
-// Validates one background-subtraction call: the background size must equal
-// dims.spectralSamples. Throws ProcessingError (or FrameError for invalid
-// dimensions).
 void validateBackgroundSubtraction(const FrameDimensions& dims, const BackgroundSpectrum& background);
 
-// CUDA background subtraction. For every sample:
-// output[aLine * spectralSamples + k] = static_cast<float>(raw[aLine * spectralSamples + k]) - background[k];
-// The result is written into a device-resident DeviceFrameBuffer.
-// The class directly owns its preallocated CUDA device buffers (no PImpl),
-// which is why this header depends on oct/cuda_helpers.hpp and, through it,
-// on <cuda_runtime.h>. Buffers are preallocated at construction for frames
-// of exactly `dims`; subtract() rejects any other dimensions and performs no
-// per-frame allocation. The class is intentionally non-copyable and
-// non-movable because it owns raw device allocations. Construction does not
-// probe device availability separately: CUDA failures (including a missing
-// usable device) surface as ProcessingError from the checked cudaMalloc
-// calls.
-class CudaBackgroundSubtractor {
+class CudaMeanSpectrumSubtractor {
 private:
     FrameDimensions dims_;
     std::size_t sampleCount_;
-    cuda_helpers::DeviceBuffer dBackground_;
+    // One float per spectral sample; reused for every frame.
+    cuda_helpers::DeviceBuffer dMeanSpectrum_;
 
 public:
-    CudaBackgroundSubtractor(FrameDimensions dims, const BackgroundSpectrum& background);
-    ~CudaBackgroundSubtractor();
-    CudaBackgroundSubtractor(CudaBackgroundSubtractor&&) = delete;
-    CudaBackgroundSubtractor& operator=(CudaBackgroundSubtractor&&) = delete;
-    CudaBackgroundSubtractor(const CudaBackgroundSubtractor&) = delete;
-    CudaBackgroundSubtractor& operator=(const CudaBackgroundSubtractor&) = delete;
+    explicit CudaMeanSpectrumSubtractor(FrameDimensions dims);
+    ~CudaMeanSpectrumSubtractor();
+    CudaMeanSpectrumSubtractor(CudaMeanSpectrumSubtractor&&) = delete;
+    CudaMeanSpectrumSubtractor& operator=(CudaMeanSpectrumSubtractor&&) = delete;
+    CudaMeanSpectrumSubtractor(const CudaMeanSpectrumSubtractor&) = delete;
+    CudaMeanSpectrumSubtractor& operator=(const CudaMeanSpectrumSubtractor&) = delete;
 
-    // The output buffer dimensions must equal the frame dimensions.
-    // Throws ProcessingError on validation failure or any CUDA error.
-    // Reads `frame` directly with the subtraction kernel: there is no
-    // host-to-device copy and no staging allocation. In the live engine
-    // `frame` points at a BitFlow cudaHostAlloc DMA buffer.
+    FrameDimensions dimensions() const noexcept { return dims_; }
+
     void subtract(CudaRawFrameView frame, DeviceFrameBuffer& output);
+
+    // Copies the most recently computed mean spectrum to the host.
+    void downloadMeanSpectrum(float* output, std::size_t outputCount) const;
 };
 
 } // namespace oct

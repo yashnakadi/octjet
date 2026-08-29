@@ -5,7 +5,6 @@
 namespace oct {
 
 CudaOctPipeline::CudaOctPipeline(FrameDimensions dims,
-                                 const BackgroundSpectrum& background,
                                  const InterpolationMap& interpolationMap,
                                  const SpectralWindow& window,
                                  DispersionCoefficients dispersion,
@@ -13,7 +12,7 @@ CudaOctPipeline::CudaOctPipeline(FrameDimensions dims,
     : dims_(dims),
     depthBins_(0),
     imageSampleCount_(0),
-    backgroundSubtractor_(dims, background),
+    backgroundSubtractor_(dims),
     kLinearizer_(dims, interpolationMap),
     spectralWindower_(dims, window),
     realToComplex_(dims, dispersion),

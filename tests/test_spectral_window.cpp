@@ -36,6 +36,23 @@ static_assert(!std::is_move_assignable_v<oct::DeviceFrameBuffer>,
 namespace {
 
 int g_failures = 0;
+// CPU reference for live DC removal: the mean of each spectral column across
+// all A-lines of this same frame.
+std::vector<float> referenceMeanSpectrum(const oct::RawFrame& frame) {
+    const std::size_t n = frame.dimensions().spectralSamples;
+    const std::size_t a = frame.dimensions().aLines;
+    std::vector<float> mean(n, 0.0f);
+    for (std::size_t k = 0; k < n; k++) {
+        double sum = 0.0;
+        for (std::size_t line = 0; line < a; line++) {
+            sum += static_cast<double>(frame.sample(line, k));
+        }
+        mean[k] = static_cast<float>(sum / static_cast<double>(a));
+    }
+    return mean;
+}
+
+
 
 #define CHECK(cond)                                                        \
     do {                                                                   \
@@ -212,11 +229,10 @@ void testCudaPipelineSubtractThenWindow() {
     const oct::FrameDimensions dims{4, 2};
     const oct::RawFrame frame(dims, {10, 100, 200, 40,
                                      0, 60, 80, 20});
-    const oct::BackgroundSpectrum background(std::vector<float>{10.0f, 100.0f, 0.0f, 40.0f});
     const oct::SpectralWindow window = oct::SpectralWindow::hann(4);
 
     oct::DeviceFrameBuffer buffer(dims);
-    oct::CudaBackgroundSubtractor subtractor(dims, background);
+    oct::CudaMeanSpectrumSubtractor subtractor(dims);
     oct::CudaSpectralWindower windower(dims, window);
 
     oct_test::CudaRawTestFrame rawFrame(frame);
@@ -228,11 +244,12 @@ void testCudaPipelineSubtractThenWindow() {
     buffer.download(output.data(), output.size());
 
     // Host mimic of both stages with identical single-precision operations.
+    const std::vector<float> meanSpectrum = referenceMeanSpectrum(frame);
     for (std::size_t aLine = 0; aLine < dims.aLines; ++aLine) {
         for (std::size_t k = 0; k < dims.spectralSamples; ++k) {
             const std::size_t i = aLine * dims.spectralSamples + k;
             const float subtracted =
-                static_cast<float>(frame.sample(aLine, k)) - background.value(k);
+                static_cast<float>(frame.sample(aLine, k)) - meanSpectrum[k];
             const float expected = subtracted * window.value(k);
             if (output[i] != expected) {
                 std::printf("FAIL %s:%d: output[%zu] = %f, expected %f\n",

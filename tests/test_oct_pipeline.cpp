@@ -76,9 +76,18 @@ oct::FrameDimensions testDimensions() {
     return oct::FrameDimensions{kSpectralSamples, kALines};
 }
 
-oct::BackgroundSpectrum testBackground() {
-    return oct::BackgroundSpectrum(
-        std::vector<float>{10.0f, 20.0f, 30.0f, 40.0f, 50.0f, 60.0f, 70.0f, 80.0f});
+// CPU reference for the live DC removal: the mean of each spectral column
+// across all A-lines of this very frame.
+std::vector<float> referenceMeanSpectrum(const oct::RawFrame& frame) {
+    std::vector<float> mean(kSpectralSamples, 0.0f);
+    for (std::size_t k = 0; k < kSpectralSamples; k++) {
+        double sum = 0.0;
+        for (std::size_t aLine = 0; aLine < kALines; aLine++) {
+            sum += static_cast<double>(frame.sample(aLine, k));
+        }
+        mean[k] = static_cast<float>(sum / static_cast<double>(kALines));
+    }
+    return mean;
 }
 
 oct::InterpolationMap testMap() {
@@ -89,7 +98,7 @@ oct::InterpolationMap testMap() {
 // GPU-dependent tests are skipped cleanly when no device is usable.
 bool cudaDeviceUsable() {
     try {
-        const oct::CudaOctPipeline probe(testDimensions(), testBackground(), testMap(),
+        const oct::CudaOctPipeline probe(testDimensions(), testMap(),
                                          oct::SpectralWindow::hann(kSpectralSamples),
                                         oct::DispersionCoefficients::none());
         (void)probe.imageSampleCount();
@@ -126,16 +135,16 @@ void referenceDft(const std::vector<double>& inputReal, const std::vector<double
 
 // Full CPU mirror of the pipeline, implemented only here in test code.
 std::vector<double> referencePipeline(const oct::RawFrame& frame,
-                                      const oct::BackgroundSpectrum& background,
                                       const oct::InterpolationMap& map,
                                       const oct::SpectralWindow& window,
                                       const oct::DispersionCoefficients& dispersion) {
     std::vector<double> image(kALines * kDepthBins, 0.0);
+    const std::vector<float> mean = referenceMeanSpectrum(frame);
 
     for (std::size_t aLine = 0; aLine < kALines; aLine++) {
         std::vector<float> subtracted(kSpectralSamples, 0.0f);
         for (std::size_t k = 0; k < kSpectralSamples; k++) {
-            subtracted[k] = static_cast<float>(frame.sample(aLine, k)) - background.value(k);
+            subtracted[k] = static_cast<float>(frame.sample(aLine, k)) - mean[k];
         }
 
         // Windowed real signal, then the engine's dispersion phasor:
@@ -181,27 +190,20 @@ std::vector<double> referencePipeline(const oct::RawFrame& frame,
 
 void testConstructionValidation() {
     // Zero dimensions are rejected before anything is allocated.
-    CHECK_THROWS(oct::CudaOctPipeline({0, 2}, testBackground(), testMap(),
+    CHECK_THROWS(oct::CudaOctPipeline({0, 2}, testMap(),
                                       oct::SpectralWindow::hann(kSpectralSamples),
-                                  oct::DispersionCoefficients::none()),
+                                      oct::DispersionCoefficients::none()),
                  "non-zero");
-
-    // A background that does not match the frame is rejected at construction.
-    const oct::BackgroundSpectrum shortBackground(std::vector<float>{1.0f, 2.0f});
-    CHECK_THROWS(oct::CudaOctPipeline(testDimensions(), shortBackground, testMap(),
-                                      oct::SpectralWindow::hann(kSpectralSamples),
-                                  oct::DispersionCoefficients::none()),
-                 "does not match spectral samples");
 
     // So is a mismatched interpolation map.
     const oct::InterpolationMap shortMap({0u, 0u, 1u, 2u}, {0.0f, 0.0f, 0.0f, 0.0f});
-    CHECK_THROWS(oct::CudaOctPipeline(testDimensions(), testBackground(), shortMap,
+    CHECK_THROWS(oct::CudaOctPipeline(testDimensions(), shortMap,
                                       oct::SpectralWindow::hann(kSpectralSamples),
                                   oct::DispersionCoefficients::none()),
                  "does not match spectral samples");
 
     // And a mismatched window.
-    CHECK_THROWS(oct::CudaOctPipeline(testDimensions(), testBackground(), testMap(),
+    CHECK_THROWS(oct::CudaOctPipeline(testDimensions(), testMap(),
                                       oct::SpectralWindow::hann(4), oct::DispersionCoefficients::none()),
                  "does not match spectral samples");
 }
@@ -209,7 +211,7 @@ void testConstructionValidation() {
 // --- Construction -------------------------------------------------------
 
 void testConstruction() {
-    const oct::CudaOctPipeline pipeline(testDimensions(), testBackground(), testMap(),
+    const oct::CudaOctPipeline pipeline(testDimensions(), testMap(),
                                         oct::SpectralWindow::hann(kSpectralSamples),
                                         oct::DispersionCoefficients::none());
 
@@ -226,7 +228,7 @@ void testConstruction() {
 // --- Per-frame validation ------------------------------------------------
 
 void testProcessValidation() {
-    oct::CudaOctPipeline pipeline(testDimensions(), testBackground(), testMap(),
+    oct::CudaOctPipeline pipeline(testDimensions(), testMap(),
                                   oct::SpectralWindow::hann(kSpectralSamples),
                                         oct::DispersionCoefficients::none());
     std::vector<float> image(pipeline.imageSampleCount(), 0.0f);
@@ -257,7 +259,7 @@ void testProcessValidation() {
 void testReuseAcrossFrames() {
     // One pipeline object, several frames: the buffers, stages, and cuFFT
     // plan are all reused and nothing is rebuilt per frame.
-    oct::CudaOctPipeline pipeline(testDimensions(), testBackground(), testMap(),
+    oct::CudaOctPipeline pipeline(testDimensions(), testMap(),
                                   oct::SpectralWindow::hann(kSpectralSamples),
                                         oct::DispersionCoefficients::none());
 
@@ -298,7 +300,6 @@ void testReuseAcrossFrames() {
 // CPU mirror.
 void runPipelineAgainstReference(const oct::DispersionCoefficients& dispersion,
                                  const char* label, int line) {
-    const oct::BackgroundSpectrum background = testBackground();
     const oct::InterpolationMap map = testMap();
     const oct::SpectralWindow window = oct::SpectralWindow::hann(kSpectralSamples);
 
@@ -306,13 +307,13 @@ void runPipelineAgainstReference(const oct::DispersionCoefficients& dispersion,
                                                  50, 90, 130, 170, 210, 250, 290, 330});
     oct_test::CudaRawTestFrame stagedFrame(frame);
 
-    oct::CudaOctPipeline pipeline(testDimensions(), background, map, window, dispersion);
+    oct::CudaOctPipeline pipeline(testDimensions(), map, window, dispersion);
     std::vector<float> image(pipeline.imageSampleCount(),
                              std::numeric_limits<float>::quiet_NaN());
     pipeline.process(stagedFrame.view(), image.data(), image.size());
 
     const std::vector<double> expected =
-        referencePipeline(frame, background, map, window, dispersion);
+        referencePipeline(frame, map, window, dispersion);
     CHECK(image.size() == expected.size());
     for (std::size_t i = 0; i < expected.size(); i++) {
         checkClose(image[i], expected[i], 1e-3, label, i, line);
@@ -333,19 +334,19 @@ void testFullPipelineAgainstReference() {
 // all. Both runs use the same code path, so this pins the regression: any
 // future change that makes zero coefficients stop being a no-op fails here.
 void testZeroDispersionRegression() {
-    const oct::BackgroundSpectrum background = testBackground();
     const oct::InterpolationMap map = testMap();
     const oct::SpectralWindow window = oct::SpectralWindow::hann(kSpectralSamples);
     const oct::RawFrame frame(testDimensions(), {100, 220, 340, 460, 580, 700, 820, 940,
                                                  50, 90, 130, 170, 210, 250, 290, 330});
     oct_test::CudaRawTestFrame stagedFrame(frame);
 
-    oct::CudaOctPipeline zeroPipeline(testDimensions(), background, map, window,
+    oct::CudaOctPipeline zeroPipeline(testDimensions(), map, window,
                                       oct::DispersionCoefficients::none());
     std::vector<float> zeroImage(zeroPipeline.imageSampleCount(), 0.0f);
     zeroPipeline.process(stagedFrame.view(), zeroImage.data(), zeroImage.size());
 
     // A CPU reference that performs no complex rotation at all.
+    const std::vector<float> mean = referenceMeanSpectrum(frame);
     std::vector<double> expected(kALines * kDepthBins, 0.0);
     for (std::size_t aLine = 0; aLine < kALines; aLine++) {
         std::vector<double> real(kSpectralSamples, 0.0);
@@ -353,10 +354,10 @@ void testZeroDispersionRegression() {
         for (std::size_t k = 0; k < kSpectralSamples; k++) {
             const float subtracted0 =
                 static_cast<float>(frame.sample(aLine, map.leftIndex(k))) -
-                background.value(map.leftIndex(k));
+                mean[map.leftIndex(k)];
             const float subtracted1 =
                 static_cast<float>(frame.sample(aLine, map.leftIndex(k) + 1)) -
-                background.value(map.leftIndex(k) + 1);
+                mean[map.leftIndex(k) + 1];
             const float weight = map.weight(k);
             const float linearized = subtracted0 * (1.0f - weight) + subtracted1 * weight;
             real[k] = static_cast<double>(linearized * window.value(k));
@@ -385,7 +386,7 @@ void testZeroDispersionRegression() {
 // processToDevice leaves the same result in the owned image buffer that
 // process() would have downloaded.
 void testProcessToDeviceMatchesProcess() {
-    oct::CudaOctPipeline pipeline(testDimensions(), testBackground(), testMap(),
+    oct::CudaOctPipeline pipeline(testDimensions(), testMap(),
                                   oct::SpectralWindow::hann(kSpectralSamples),
                                         oct::DispersionCoefficients::none());
     const oct::RawFrame frame(testDimensions(), {100, 220, 340, 460, 580, 700, 820, 940,

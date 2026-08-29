@@ -19,7 +19,7 @@ namespace oct {
 
 // Processing order:
 //   raw uint16 frame
-//     -> background subtraction        writes real buffer A
+//     -> mean-spectrum (DC) subtraction writes real buffer A
 //     -> k-linearization               reads A, writes real buffer B
 //     -> spectral windowing            modifies B in place
 //     -> real-to-complex + dispersion  reads B, writes the complex buffer
@@ -31,9 +31,8 @@ namespace oct {
 // during construction:
 //   - all GPU buffers are allocated once
 //   - the cuFFT plan is created once, inside CudaBatchedComplexFft
-//   - the background spectrum, spectral window, interpolation map, and
-//     dispersion correction are uploaded to the device once by their
-//     owning stages
+//   - the spectral window, interpolation map, and dispersion correction are
+//     uploaded to the device once by their owning stages
 // Per-frame processing therefore allocates nothing, it uploads only the raw
 // frame and, in process(), downloads only the final image. No intermediate
 // buffer is ever copied back to the host.
@@ -47,7 +46,7 @@ private:
     std::size_t depthBins_;
     std::size_t imageSampleCount_;
 
-    CudaBackgroundSubtractor backgroundSubtractor_;
+    CudaMeanSpectrumSubtractor backgroundSubtractor_;
     CudaKLinearizer kLinearizer_;
     CudaSpectralWindower spectralWindower_;
     CudaRealToComplexConverter realToComplex_;
@@ -62,7 +61,6 @@ private:
 
 public:
     CudaOctPipeline(FrameDimensions dims,
-                    const BackgroundSpectrum& background,
                     const InterpolationMap& interpolationMap,
                     const SpectralWindow& window,
                     DispersionCoefficients dispersion,

@@ -34,6 +34,23 @@ static_assert(!std::is_move_assignable_v<oct::CudaBatchedComplexFft>,
 namespace {
 
 int g_failures = 0;
+// CPU reference for live DC removal: the mean of each spectral column across
+// all A-lines of this same frame.
+std::vector<float> referenceMeanSpectrum(const oct::RawFrame& frame) {
+    const std::size_t n = frame.dimensions().spectralSamples;
+    const std::size_t a = frame.dimensions().aLines;
+    std::vector<float> mean(n, 0.0f);
+    for (std::size_t k = 0; k < n; k++) {
+        double sum = 0.0;
+        for (std::size_t line = 0; line < a; line++) {
+            sum += static_cast<double>(frame.sample(line, k));
+        }
+        mean[k] = static_cast<float>(sum / static_cast<double>(a));
+    }
+    return mean;
+}
+
+
 
 #define CHECK(cond)                                                        \
     do {                                                                   \
@@ -301,8 +318,6 @@ void testFullPipeline() {
 
     const oct::RawFrame frame(dims, {100, 220, 340, 460, 580, 700, 820, 940,
                                      50, 90, 130, 170, 210, 250, 290, 330});
-    const oct::BackgroundSpectrum background(
-        std::vector<float>{10.0f, 20.0f, 30.0f, 40.0f, 50.0f, 60.0f, 70.0f, 80.0f});
     const oct::InterpolationMap map({0u, 0u, 1u, 2u, 3u, 4u, 5u, 6u},
                                     {0.0f, 0.5f, 0.25f, 0.75f, 0.5f, 0.5f, 0.25f, 1.0f});
     const oct::SpectralWindow window = oct::SpectralWindow::hann(n);
@@ -311,7 +326,7 @@ void testFullPipeline() {
     oct::DeviceFrameBuffer bufferB(dims);
     oct::DeviceComplexFrameBuffer bufferC(dims);
 
-    oct::CudaBackgroundSubtractor subtractor(dims, background);
+    oct::CudaMeanSpectrumSubtractor subtractor(dims);
     oct::CudaKLinearizer linearizer(dims, map);
     oct::CudaSpectralWindower windower(dims, window);
     oct::CudaRealToComplexConverter converter(dims, oct::DispersionCoefficients::none());
@@ -328,10 +343,11 @@ void testFullPipeline() {
     bufferC.download(output.data(), output.size());
 
     // CPU reference: the same four real stages, then a plain DFT per A-line.
+    const std::vector<float> meanSpectrum = referenceMeanSpectrum(frame);
     for (std::size_t aLine = 0; aLine < aLines; aLine++) {
         std::vector<float> subtracted(n, 0.0f);
         for (std::size_t k = 0; k < n; k++) {
-            subtracted[k] = static_cast<float>(frame.sample(aLine, k)) - background.value(k);
+            subtracted[k] = static_cast<float>(frame.sample(aLine, k)) - meanSpectrum[k];
         }
 
         std::vector<float> linearized(n, 0.0f);

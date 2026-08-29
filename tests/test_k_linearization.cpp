@@ -36,6 +36,23 @@ namespace fs = std::filesystem;
 namespace {
 
 int g_failures = 0;
+// CPU reference for live DC removal: the mean of each spectral column across
+// all A-lines of this same frame.
+std::vector<float> referenceMeanSpectrum(const oct::RawFrame& frame) {
+    const std::size_t n = frame.dimensions().spectralSamples;
+    const std::size_t a = frame.dimensions().aLines;
+    std::vector<float> mean(n, 0.0f);
+    for (std::size_t k = 0; k < n; k++) {
+        double sum = 0.0;
+        for (std::size_t line = 0; line < a; line++) {
+            sum += static_cast<double>(frame.sample(line, k));
+        }
+        mean[k] = static_cast<float>(sum / static_cast<double>(a));
+    }
+    return mean;
+}
+
+
 
 #define CHECK(cond)                                                        \
     do {                                                                   \
@@ -353,14 +370,13 @@ void testCudaFullPipeline() {
     const oct::FrameDimensions dims{4, 2};
     const oct::RawFrame frame(dims, {100, 200, 300, 400,
                                      40, 60, 80, 120});
-    const oct::BackgroundSpectrum background(std::vector<float>{10.0f, 20.0f, 30.0f, 40.0f});
     const oct::InterpolationMap map({0u, 0u, 1u, 2u}, {0.0f, 0.5f, 0.25f, 1.0f});
     const oct::SpectralWindow window = oct::SpectralWindow::hann(4);
 
     oct::DeviceFrameBuffer subtracted(dims);
     oct::DeviceFrameBuffer linearized(dims);
 
-    oct::CudaBackgroundSubtractor subtractor(dims, background);
+    oct::CudaMeanSpectrumSubtractor subtractor(dims);
     oct::CudaKLinearizer linearizer(dims, map);
     oct::CudaSpectralWindower windower(dims, window);
 
@@ -374,10 +390,11 @@ void testCudaFullPipeline() {
     linearized.download(output.data(), output.size());
 
     // Host mimic using identical single-precision operations.
+    const std::vector<float> meanSpectrum = referenceMeanSpectrum(frame);
     for (std::size_t aLine = 0; aLine < dims.aLines; aLine++) {
         std::vector<float> stage(dims.spectralSamples, 0.0f);
         for (std::size_t k = 0; k < dims.spectralSamples; k++) {
-            stage[k] = static_cast<float>(frame.sample(aLine, k)) - background.value(k);
+            stage[k] = static_cast<float>(frame.sample(aLine, k)) - meanSpectrum[k];
         }
         for (std::size_t k = 0; k < dims.spectralSamples; k++) {
             const std::size_t left = map.leftIndex(k);
