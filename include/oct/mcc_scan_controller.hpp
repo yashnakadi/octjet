@@ -7,6 +7,7 @@
 
 #include <uldaq.h>
 
+#include <chrono>
 #include <cstddef>
 #include <vector>
 
@@ -31,12 +32,18 @@ private:
     std::size_t scanCycleSamples_;
     std::size_t bufferedFrames_;
     std::vector<double> buffer_;
+    double xScanStartVolts_;
 
     DaqDeviceHandle device_;
     bool connected_;
     bool running_;
 
     void releaseEverything() noexcept;
+
+    void writeAnalogOutput(int channel, double volts);
+
+    void rampAnalogOutput(int channel, double startVolts, double endVolts, std::size_t steps,
+        std::chrono::milliseconds duration);
 
 public:
     MccScanController(std::size_t scanCycleSamples, const std::vector<double>& xWaveform, const std::vector<double>& yWaveform,
@@ -53,12 +60,28 @@ public:
 
     // Starts the continuous, externally clocked AO scan. The device then
     // waits at waveform sample 0 until XDPCR is clocked.
+    // This is the bare scan primitive: it assumes X already sits at the first
+    // waveform sample. Live acquisition should call startScanFromPark().
     void start();
 
-    // Stops the scan. Safe when already stopped.
+    // Stops the scan. Safe when already stopped. Leaves the outputs wherever
+    // the scan left them, so live acquisition should call stopScanAndPark().
     void stop();
 
     MccScanStatus status() const;
+
+    // Normal startup:
+    //   AOUT0 = 0 V, AOUT1 = 0 V
+    //   smooth ramp AOUT0: 0 V -> xWaveform.front()
+    //   AOUT0 written explicitly to xWaveform.front()
+    //   start the externally clocked scan
+    void startScanFromPark();
+
+    // Normal shutdown, to be called only after acquisition has stopped and
+    // XDPCR has gone quiet:
+    //   stop the scan
+    //   AOUT0 = 0 V, AOUT1 = 0 V, written directly
+    void stopScanAndPark();
 };
 
 } // namespace oct

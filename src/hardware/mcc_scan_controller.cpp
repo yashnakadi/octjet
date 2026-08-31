@@ -1,6 +1,9 @@
 #include "oct/mcc_scan_controller.hpp"
 
+#include <cstdio>
+#include <exception>
 #include <string>
+#include <thread>
 
 namespace oct {
 
@@ -29,12 +32,17 @@ MccScanController::MccScanController(std::size_t scanCycleSamples, const std::ve
     const std::vector<double>& yWaveform, std::size_t bufferedFrames)
     : scanCycleSamples_(scanCycleSamples),
     bufferedFrames_(bufferedFrames),
+    xScanStartVolts_(0.0),
     device_(0),
     connected_(false),
     running_(false) {
     // Validates and lays out the frame-periodic interleaved buffer. Throws
     // before any hardware is touched if the scan configuration is unusable.
     buffer_ = buildInterleavedScanBuffer(scanCycleSamples_, xWaveform, yWaveform, bufferedFrames_);
+
+    xScanStartVolts_ = xWaveform.front();
+
+    validateGalvoXCommandVolts(xScanStartVolts_);
 
     try {
         DaqDeviceDescriptor descriptors[kMaxDeviceCount];
@@ -95,12 +103,103 @@ void MccScanController::releaseEverything() noexcept {
             running_ = false;
         }
         if (connected_) {
+            // Fallback only. Controlled parking is implemenetd through stopScanAndPark();
+            (void)ulAOut(device_, kXChannel, BIP10VOLTS, AOUT_FF_DEFAULT, kParkedGalvoVolts);
+            (void)ulAOut(device_, kYChannel, BIP10VOLTS, AOUT_FF_DEFAULT, kParkedGalvoVolts);
+
             (void)ulDisconnectDaqDevice(device_);
             connected_ = false;
         }
         (void)ulReleaseDaqDevice(device_);
         device_ = 0;
     }
+}
+
+void MccScanController::writeAnalogOutput(int channel, double volts) {
+    if (channel == kXChannel) {
+        validateGalvoXCommandVolts(volts);
+    } else if (channel == kYChannel) {
+        validateGalvoYCommandVolts(volts);
+    } else {
+        throw ProcessingError("unknown MCC analog output channel: " + std::to_string(channel));
+    }
+
+    const UlError error = ulAOut(device_, channel, BIP10VOLTS, AOUT_FF_DEFAULT, volts);
+    if (error != ERR_NO_ERROR) {
+        throwUl("ulAOut", error);
+    }
+}
+
+void MccScanController::rampAnalogOutput(int channel, double startVolts, double endVolts, std::size_t steps,
+    std::chrono::milliseconds duration) {
+    validateRampParameters(startVolts, endVolts, steps);
+
+    if (duration < std::chrono::milliseconds::zero()) {
+        throw ProcessingError("ramp duration must not be negative");
+    }
+
+    const std::chrono::nanoseconds stepDelay =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(duration) / static_cast<long long>(steps);
+
+    for (std::size_t i = 0; i < steps; i++) {
+        writeAnalogOutput(channel, rampVoltageAt(startVolts, endVolts, i, steps));
+        std::this_thread::sleep_for(stepDelay);
+    }
+
+    // To bypass cosine rounding
+    writeAnalogOutput(channel, endVolts);
+}
+
+void MccScanController::startScanFromPark() {
+    if (running_) {
+        return;
+    }
+
+    std::printf("Parking galvos at 0 V...\n");
+    writeAnalogOutput(kXChannel, 0.0);
+    writeAnalogOutput(kYChannel, 0.0);
+
+    std::printf("Moving X to scan start: 0.000 -> %.3f V\n", xScanStartVolts_);
+    rampAnalogOutput(kXChannel, 0.0, xScanStartVolts_, kParkingRampSteps, kParkingRampDuration);
+
+    writeAnalogOutput(kXChannel, xScanStartVolts_);
+
+    start();
+    std::printf("MCC external-clock scan started.\n");
+}
+
+void MccScanController::stopScanAndPark() {
+    std::exception_ptr firstFailure;
+
+    try {
+        stop();
+    } catch (...) {
+        firstFailure = std::current_exception();
+    }
+
+    std::printf("Parking analog outputs at 0 V...\n");
+
+    try {
+        writeAnalogOutput(kXChannel, kParkedGalvoVolts);
+    } catch (...) {
+        if (!firstFailure) {
+            firstFailure = std::current_exception();
+        }
+    }
+
+    try {
+        writeAnalogOutput(kYChannel, kParkedGalvoVolts);
+    } catch (...) {
+        if (!firstFailure) {
+            firstFailure = std::current_exception();
+        }
+    }
+
+    if (firstFailure) {
+        std::rethrow_exception(firstFailure);
+    }
+
+    std::printf("Galvos parked at 0 V.\n");
 }
 
 void MccScanController::start() {

@@ -2,6 +2,7 @@
 
 #include "oct/processing_error.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <vector>
 
@@ -28,6 +29,18 @@ std::size_t scanCycleSamples(const GalvoScanParameters& parameters);
 std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters);
 
 std::vector<double> buildGalvoYWaveform(const GalvoScanParameters& parameters);
+
+constexpr double kParkedGalvoVolts = 0.0;
+
+constexpr std::size_t kParkingRampSteps = 200;
+constexpr std::chrono::milliseconds kParkingRampDuration(1000);
+
+void validateRampParameters(double startVolts, double endVolts, std::size_t steps);
+
+double rampVoltageAt(double startVolts, double endVolts, std::size_t stepIndex, std::size_t steps);
+
+void validateGalvoXCommandVolts(double volts);
+void validateGalvoYCommandVolts(double volts);
 
 // Host-side scan waveform handling for the MCC analog output.
 void validateScanWaveforms(std::size_t samplesPerCycle, const std::vector<double>& xWaveform,

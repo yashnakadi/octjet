@@ -307,6 +307,173 @@ void testSmallCycleExactValues() {
     CHECK(std::fabs(x[5] - (-1.0)) < 1e-12); // home
 }
 
+// --- Parking ramp math -------------------------------------------------
+
+void testRampEndpoints() {
+    // The final step lands exactly on the end voltage, so the explicit write
+    // that follows the loop in MccScanController never has to correct it.
+    // Both directions are checked because the helper is reusable, not because
+    // shutdown ramps: shutdown parks directly at 0 V.
+    CHECK(oct::rampVoltageAt(0.0, -1.5, 199, 200) == -1.5);
+    CHECK(oct::rampVoltageAt(-1.5, 0.0, 199, 200) == 0.0);
+    CHECK(oct::rampVoltageAt(0.0, -1.5, 1, 2) == -1.5);
+
+    // The first step has already moved, but nowhere near the end: a raised
+    // cosine starts with zero slope, so step 0 of 200 covers well under 1%.
+    const double first = oct::rampVoltageAt(0.0, -1.5, 0, 200);
+    CHECK(first < 0.0);
+    CHECK(first > -1.5);
+    CHECK(std::fabs(first) < 0.015);
+
+    // Half way through the ramp is exactly half way in voltage, because
+    // s(0.5) = 0.5 * (1 - cos(pi/2)) = 0.5.
+    CHECK(std::fabs(oct::rampVoltageAt(0.0, -1.5, 99, 200) - (-0.75)) < 1e-12);
+}
+
+void testRampMonotonicDownAndUp() {
+    constexpr std::size_t steps = 200;
+
+    // 0 V -> -1.5 V, the startup move.
+    bool fallingStaysInRange = true;
+    double previous = 0.0;
+    for (std::size_t i = 0; i < steps; i++) {
+        const double volts = oct::rampVoltageAt(0.0, -1.5, i, steps);
+        if (!(volts < previous) || volts < -1.5 || volts > 0.0) {
+            fallingStaysInRange = false;
+        }
+        previous = volts;
+    }
+    CHECK(fallingStaysInRange);
+    CHECK(previous == -1.5);
+
+    // -1.5 V -> 0 V. The reusable helper must work in both directions; no
+    // runtime path currently ramps this way, since shutdown parks directly.
+    bool risingStaysInRange = true;
+    previous = -1.5;
+    for (std::size_t i = 0; i < steps; i++) {
+        const double volts = oct::rampVoltageAt(-1.5, 0.0, i, steps);
+        if (!(volts > previous) || volts < -1.5 || volts > 0.0) {
+            risingStaysInRange = false;
+        }
+        previous = volts;
+    }
+    CHECK(risingStaysInRange);
+    CHECK(previous == 0.0);
+}
+
+void testRampIsSmoothStepNotLinear() {
+    // The defining difference from a linear ramp: the raised cosine moves
+    // slowly at both ends and fastest in the middle. Compare the first step
+    // against the middle step of the same ramp.
+    constexpr std::size_t steps = 200;
+
+    const double firstStep = std::fabs(oct::rampVoltageAt(0.0, -1.5, 0, steps) - 0.0);
+    const double middleStep = std::fabs(oct::rampVoltageAt(0.0, -1.5, 100, steps) -
+        oct::rampVoltageAt(0.0, -1.5, 99, steps));
+    const double lastStep = std::fabs(oct::rampVoltageAt(0.0, -1.5, 199, steps) -
+        oct::rampVoltageAt(0.0, -1.5, 198, steps));
+
+    CHECK(middleStep > firstStep * 10.0);
+    CHECK(middleStep > lastStep * 10.0);
+
+    // A linear ramp of the same length would step by 7.5 mV throughout; the
+    // largest raised-cosine step is only about pi/2 times that.
+    CHECK(middleStep < 0.0075 * 1.6);
+}
+
+void testRampParameterValidation() {
+    // Fewer than 2 steps is the hard jump the ramp exists to avoid.
+    CHECK_THROWS(oct::validateRampParameters(0.0, -1.5, 0), "at least 2 steps");
+    CHECK_THROWS(oct::validateRampParameters(0.0, -1.5, 1), "at least 2 steps");
+    CHECK_THROWS(oct::rampVoltageAt(0.0, -1.5, 0, 1), "at least 2 steps");
+
+    // Non-finite endpoints.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double infinity = std::numeric_limits<double>::infinity();
+    CHECK_THROWS(oct::validateRampParameters(nan, -1.5, 200), "must be finite");
+    CHECK_THROWS(oct::validateRampParameters(0.0, nan, 200), "must be finite");
+    CHECK_THROWS(oct::validateRampParameters(-infinity, 0.0, 200), "must be finite");
+    CHECK_THROWS(oct::rampVoltageAt(0.0, infinity, 0, 200), "must be finite");
+
+    // A step index past the end of the ramp.
+    CHECK_THROWS(oct::rampVoltageAt(0.0, -1.5, 200, 200), "outside the ramp length");
+
+    // Two steps is the minimum accepted.
+    oct::validateRampParameters(0.0, -1.5, 2);
+}
+
+void testDirectCommandEnvelope() {
+    // Parking and ramp writes are held to the same tested limits as the scan.
+    oct::validateGalvoXCommandVolts(0.0);
+    oct::validateGalvoXCommandVolts(-1.5);
+    oct::validateGalvoXCommandVolts(1.5);
+    CHECK_THROWS(oct::validateGalvoXCommandVolts(-1.6), "X command voltage is outside the tested range");
+    CHECK_THROWS(oct::validateGalvoXCommandVolts(1.6), "X command voltage is outside the tested range");
+    CHECK_THROWS(oct::validateGalvoXCommandVolts(std::numeric_limits<double>::quiet_NaN()),
+        "X command voltage must be finite");
+
+    // Y is parked at 0 V, and its envelope is symmetric about that.
+    oct::validateGalvoYCommandVolts(0.0);
+    oct::validateGalvoYCommandVolts(1.0);
+    oct::validateGalvoYCommandVolts(-1.0);
+    CHECK_THROWS(oct::validateGalvoYCommandVolts(1.1), "Y command voltage is outside the tested range");
+    CHECK_THROWS(oct::validateGalvoYCommandVolts(-1.1), "Y command voltage is outside the tested range");
+    CHECK_THROWS(oct::validateGalvoYCommandVolts(std::numeric_limits<double>::infinity()),
+        "Y command voltage must be finite");
+}
+
+void testParkTargetIsZeroForBothAxes() {
+    // Shutdown writes kParkedGalvoVolts to AO0 and AO1 directly. The value
+    // itself is the policy, so it is asserted rather than assumed.
+    CHECK(oct::kParkedGalvoVolts == 0.0);
+
+    // Both parking writes go through the envelope validation, so 0 V has to
+    // pass it on both channels.
+    oct::validateGalvoXCommandVolts(oct::kParkedGalvoVolts);
+    oct::validateGalvoYCommandVolts(oct::kParkedGalvoVolts);
+
+    // The park position must be independent of the scan range: it is the same
+    // 0 V whatever xMin happens to be, which is what makes a direct park safe
+    // when the DAC position is unknown.
+    oct::GalvoScanParameters narrow = testedScan();
+    narrow.xMinVolts = -0.5;
+    narrow.xMaxVolts = 0.5;
+
+    const std::vector<double> wide = oct::buildGalvoXWaveform(testedScan());
+    const std::vector<double> tight = oct::buildGalvoXWaveform(narrow);
+    CHECK(wide.front() != tight.front());
+    CHECK(oct::kParkedGalvoVolts == 0.0);
+
+    // The DAC could be holding any sample in the cycle when the scan stops,
+    // so the direct park step is bounded by the largest of them. It stays
+    // inside the tested X envelope, which is the point of parking directly
+    // instead of ramping from an assumed position.
+    double worstCaseStep = 0.0;
+    for (std::size_t i = 0; i < wide.size(); i++) {
+        const double step = std::fabs(wide[i] - oct::kParkedGalvoVolts);
+        if (step > worstCaseStep) {
+            worstCaseStep = step;
+        }
+    }
+    CHECK(worstCaseStep <= oct::kTestedXMaxVolts - oct::kTestedXMinVolts);
+    CHECK(std::fabs(worstCaseStep - 1.5) < 1e-12);
+}
+
+void testRampReachesTheScanStart() {
+    // The startup ramp must end exactly where the scan waveform begins,
+    // otherwise the first externally clocked sample is a step.
+    const std::vector<double> x = oct::buildGalvoXWaveform(testedScan());
+    const double scanStart = x.front();
+
+    CHECK(scanStart == -1.5);
+    CHECK(oct::rampVoltageAt(0.0, scanStart, oct::kParkingRampSteps - 1, oct::kParkingRampSteps) == scanStart);
+
+    // The bring-up defaults are usable: at least 2 steps, and a positive
+    // duration so the ramp is actually spread out in time.
+    oct::validateRampParameters(0.0, scanStart, oct::kParkingRampSteps);
+    CHECK(oct::kParkingRampDuration.count() > 0);
+}
+
 } // namespace
 
 int main() {
@@ -324,6 +491,13 @@ int main() {
     testFlybackDoesNotDuplicateMax();
     testGalvoParameterValidation();
     testSmallCycleExactValues();
+    testRampEndpoints();
+    testRampMonotonicDownAndUp();
+    testRampIsSmoothStepNotLinear();
+    testRampParameterValidation();
+    testDirectCommandEnvelope();
+    testParkTargetIsZeroForBothAxes();
+    testRampReachesTheScanStart();
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);

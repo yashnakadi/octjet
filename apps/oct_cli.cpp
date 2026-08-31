@@ -35,9 +35,11 @@
 
 namespace {
 
-// Set from the signal handler only. Nothing else happens there: all BitFlow
-// and CUDA teardown runs from normal control flow after the loop exits.
 std::atomic<bool> g_stopRequested(false);
+
+// A lock-free atomic store is async-signal-safe; a locking one would not be.
+static_assert(std::atomic<bool>::is_always_lock_free,
+    "the stop flag must be lock-free to be safe to set from a signal handler");
 
 extern "C" void handleInterrupt(int) {
     g_stopRequested.store(true);
@@ -309,6 +311,9 @@ int main(int argc, char** argv) {
         std::printf("  buffered frames: %zu\n", scanController.bufferedFrames());
         std::printf("  clock: external XDPCR\n");
         std::printf("  transfer: block I/O\n");
+        std::printf("  park voltage: AO0 0.000 V, AO1 0.000 V\n");
+        std::printf("  parking ramp: %zu steps over %lld ms",
+            oct::kParkingRampSteps, static_cast<long long>(oct::kParkingRampDuration.count()));
 
         std::printf("acquiring; press Ctrl+C to stop\n");
 
@@ -350,10 +355,12 @@ int main(int argc, char** argv) {
         std::uint64_t processedFrames = 0;
         std::uint64_t droppedFrames = 0;
 
-        // MCC first: the AO engine arms and then waits at waveform sample 0,
+        // The AO engine arms and then waits at waveform sample 0,
         // because XDPCR receives no pulses until the Axion releases the gate.
-        std::printf("Starting MCC AO...\n");
-        scanController.start();
+        // startScanFromPark() parks both outputs at 0 V, smoothly ramps X up
+        // to the waveform's first sample, and only then arms the scan, so the
+        // first XDPCR edge does not command a step.
+        scanController.startScanFromPark();
 
         std::printf("Starting BitFlow acquisition...\n");
         source.start();
@@ -443,9 +450,11 @@ int main(int argc, char** argv) {
         // Normal control flow: stop acquisition, then RAII tears down the
         // BitFlow buffers, the VFG, and the CUDA pipeline.
         // Pin 50 is forced LOW by source.stop() before the MCC AO stream is
-        // stopped, so XDPCR cannot consume samples during MCC teardown.
+        // stopped, so XDPCR cannot consume samples during MCC teardown, and
+        // so the parking ramp below drives a channel nothing else is writing.
+        std::printf("Stopping synchronized scan...\n");
         source.stop();
-        scanController.stop();
+        scanController.stopScanAndPark();
 
         // Display teardown must never interfere with BitFlow/CUDA cleanup.
         try {

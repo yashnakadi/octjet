@@ -87,6 +87,53 @@ std::vector<double> buildGalvoYWaveform(const GalvoScanParameters& parameters) {
     return std::vector<double>(cycleSamples, 0.0);
 }
 
+void validateRampParameters(double startVolts, double endVolts, std::size_t steps) {
+    if (!std::isfinite(startVolts) || !std::isfinite(endVolts)) {
+        throw ProcessingError("ramp voltages must be finite");
+    }
+
+    if (steps < 2) {
+        throw ProcessingError("ramp needs at least 2 steps");
+    }
+}
+
+double rampVoltageAt(double startVolts, double endVolts, std::size_t stepIndex, std::size_t steps) {
+    validateRampParameters(startVolts, endVolts, steps);
+    if (stepIndex >= steps) {
+        throw ProcessingError("ramp step index " + std::to_string(stepIndex) +
+            " is outside the ramp length " + std::to_string(steps));
+    }
+
+    constexpr double kPi = 3.14159265358979323846;
+
+    const double t = static_cast<double>(stepIndex + 1) / static_cast<double>(steps);
+    const double s = 0.5 * (1.0 - std::cos(kPi * t));
+
+    return startVolts + (endVolts - startVolts) * s;
+}
+
+void validateGalvoXCommandVolts(double volts) {
+    if (!std::isfinite(volts)) {
+        throw ProcessingError("galvo X command voltage must be finite");
+    }
+
+    if (volts < kTestedXMinVolts || volts > kTestedXMaxVolts) {
+        throw ProcessingError("galvo X command voltage is outside the tested range: " +
+            std::to_string(volts));
+    }
+}
+
+void validateGalvoYCommandVolts(double volts) {
+    if (!std::isfinite(volts)) {
+        throw ProcessingError("galvo Y command voltage must be finite");
+    }
+
+    if (volts < -kTestedYAmplitudeMaxVolts || volts > kTestedYAmplitudeMaxVolts) {
+        throw ProcessingError("galvo Y command voltage is outside the tested range: " +
+            std::to_string(volts));
+    }
+}
+
 void validateScanWaveforms(std::size_t samplesPerCycle, const std::vector<double>& xWaveform,
     const std::vector<double>& yWaveform, std::size_t bufferedFrames) {
     if (samplesPerCycle == 0) {
