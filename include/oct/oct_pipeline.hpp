@@ -12,6 +12,7 @@
 #include "oct/raw_frame.hpp"
 #include "oct/real_to_complex.hpp"
 #include "oct/spectral_window.hpp"
+#include "oct/cuda_helpers.hpp"
 
 #include <cstddef>
 

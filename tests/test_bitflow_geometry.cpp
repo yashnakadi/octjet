@@ -40,13 +40,14 @@ void checkThrowsContaining(Fn&& fn, const char* needle, int line) {
 #define CHECK_THROWS(expr, needle) \
     checkThrowsContaining([&] { (void)(expr); }, needle, __LINE__)
 
-// The geometry BitFlow would report for a correct configuration.
+// The geometry BitFlow would report for a correct 8-tap / 10-bit / 1X8
+// configuration.
 oct::BitFlowGeometry goodGeometry(std::uint32_t aLines) {
     oct::BitFlowGeometry geometry;
-    geometry.bitsPerPix = 12;
+    geometry.bitsPerPix = 10;
     geometry.hROIsize = 2048;
     geometry.vROIsize = aLines;
-    geometry.stride = 4096; // 2048 samples * 2 bytes, packed
+    geometry.stride = 4096; // 2048 pixels * one uint16_t each, no padding
     return geometry;
 }
 
@@ -82,12 +83,51 @@ void testGeometryAccepted() {
     // Both supported heights validate against matching reported geometry.
     oct::validateBitFlowGeometry({2048, 1024}, goodGeometry(1024));
     oct::validateBitFlowGeometry({2048, 2048}, goodGeometry(2048));
+
+    // The configuration actually in use: 1024 active A-lines plus 150 flyback
+    // lines acquired as one 1174-line frame.
+    oct::validateBitFlowGeometry({2048, 1174}, goodGeometry(1174));
+    CHECK(oct::bitFlowFrameBytes({2048, 1174}) == 2048u * 1174u * 2u);
+}
+
+void testTenBitConfiguration() {
+    // The engine now expects the 8-tap / 10-bit camera configuration.
+    CHECK(oct::kBitFlowBitsPerPixel == 10);
+    CHECK(oct::kCameraRawPixelMax == 1023);
+
+    // The raw maximum has to stay consistent with the declared bit depth, so
+    // a future depth change cannot leave a stale range behind.
+    CHECK(oct::kCameraRawPixelMax == (1u << oct::kBitFlowBitsPerPixel) - 1u);
+
+    // Storage is unaffected by the depth change: still one uint16_t per pixel.
+    CHECK(sizeof(std::uint16_t) == 2);
+    CHECK(oct::kCameraRawPixelMax <= std::numeric_limits<std::uint16_t>::max());
+    CHECK(oct::bitFlowFrameBytes({2048, 1174}) == 2048u * 1174u * sizeof(std::uint16_t));
+
+    // The previous 12-bit configuration is no longer accepted.
+    oct::BitFlowGeometry twelveBit = goodGeometry(1174);
+    twelveBit.bitsPerPix = 12;
+    CHECK_THROWS(oct::validateBitFlowGeometry({2048, 1174}, twelveBit), "unexpected bit depth");
+}
+
+void testPackedTenBitStrideRejected() {
+    // A BFML delivering bit-packed 10-bit pixels reports 2048 * 10 / 8 = 2560
+    // bytes per row. The engine has no unpacking stage, so this must fail
+    // loudly and say why, never be reinterpreted as uint16 data.
+    oct::BitFlowGeometry packed = goodGeometry(1174);
+    packed.stride = 2560;
+
+    CHECK_THROWS(oct::validateBitFlowGeometry({2048, 1174}, packed), "bit-packed");
+    CHECK_THROWS(oct::validateBitFlowGeometry({2048, 1174}, packed), "does not unpack");
+
+    // The accepted stride is still the uint16-expanded one.
+    oct::validateBitFlowGeometry({2048, 1174}, goodGeometry(1174));
 }
 
 void testGeometryMismatches() {
     const oct::FrameDimensions dims{2048, 1024};
 
-    // Wrong bit depth: 8-bit synthetic camera instead of the 12-bit OCT one.
+    // Wrong bit depth: 8-bit synthetic camera instead of the 10-bit OCT one.
     oct::BitFlowGeometry eightBit = goodGeometry(1024);
     eightBit.bitsPerPix = 8;
     CHECK_THROWS(oct::validateBitFlowGeometry(dims, eightBit), "unexpected bit depth");
@@ -146,6 +186,8 @@ int main() {
     testByteCountOverflow();
     testFrameBytes();
     testGeometryAccepted();
+    testTenBitConfiguration();
+    testPackedTenBitStrideRejected();
     testGeometryMismatches();
     testFrameIdContinuity();
 

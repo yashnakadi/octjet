@@ -118,11 +118,6 @@ void CudaMeanSpectrumSubtractor::subtract(CudaRawFrameView frame, DeviceFrameBuf
     if (errorCode != cudaSuccess) {
         cuda_helpers::throwCuda(kContext, "subtraction kernel launch", errorCode);
     }
-
-    errorCode = cudaDeviceSynchronize();
-    if (errorCode != cudaSuccess) {
-        cuda_helpers::throwCuda(kContext, "kernel execution", errorCode);
-    }
 }
 
 void CudaMeanSpectrumSubtractor::downloadMeanSpectrum(float* output, std::size_t outputCount) const {

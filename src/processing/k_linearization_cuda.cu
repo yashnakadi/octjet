@@ -107,13 +107,6 @@ void CudaKLinearizer::linearize(const DeviceFrameBuffer& input, DeviceFrameBuffe
     if (errorCode != cudaSuccess) {
         cuda_helpers::throwCuda(kContext, "kernel launch", errorCode);
     }
-
-    // The result stays on the device; synchronize so execution errors
-    // surface here instead of in a later stage.
-    errorCode = cudaDeviceSynchronize();
-    if (errorCode != cudaSuccess) {
-        cuda_helpers::throwCuda(kContext, "kernel execution", errorCode);
-    }
 }
 
 CudaKLinearizer::~CudaKLinearizer() = default;

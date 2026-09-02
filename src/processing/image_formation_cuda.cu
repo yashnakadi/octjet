@@ -117,13 +117,6 @@ void CudaImageFormer::formImage(const DeviceComplexFrameBuffer& fftInput, Device
     if (errorCode != cudaSuccess) {
         cuda_helpers::throwCuda(kContext, "kernel launch", errorCode);
     }
-
-    // The image stays on the device; synchronize so execution errors surface
-    // here instead of in a later stage.
-    errorCode = cudaDeviceSynchronize();
-    if (errorCode != cudaSuccess) {
-        cuda_helpers::throwCuda(kContext, "kernel execution", errorCode);
-    }
 }
 
 } // namespace oct

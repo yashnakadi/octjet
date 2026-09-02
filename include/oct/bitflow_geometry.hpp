@@ -10,9 +10,12 @@ namespace oct {
 
 // Geometry validation for BitFlow Axion acquisition.
 
-// The Cobra-S / OctoPlus 2K configuration this implementation supports.
 constexpr std::size_t kBitFlowSpectralSamples = 2048;
-constexpr std::uint32_t kBitFlowBitsPerPixel = 12;
+constexpr std::uint32_t kBitFlowBitsPerPixel = 10;
+
+constexpr std::uint16_t kCameraRawPixelMax = 1023;
+static_assert(kCameraRawPixelMax == (1u << kBitFlowBitsPerPixel) - 1u,
+    "the raw pixel maximum must match the configured camera bit depth");
 
 // Values returned by CiBufferInterrogate that this engine cares about.
 struct BitFlowGeometry {
@@ -30,9 +33,6 @@ void validateBitFlowDimensions(const FrameDimensions& dims);
 // Bytes in one packed DMA frame: spectralSamples * aLines * sizeof(uint16_t).
 std::size_t bitFlowFrameBytes(const FrameDimensions& dims);
 
-// Requires bitsPerPix == 12, hROIsize == spectralSamples,
-// vROIsize == aLines, and stride == spectralSamples * sizeof(uint16_t)
-// (4096 bytes at 2048 samples, i.e. no row padding).
 void validateBitFlowGeometry(const FrameDimensions& dims, const BitFlowGeometry& actual);
 
 // Distance from `previous` to `current` in BitFlow's 32-bit frame counter.

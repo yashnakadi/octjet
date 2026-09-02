@@ -282,6 +282,10 @@ int main(int argc, char** argv) {
         std::printf("%s %s\n", oct::kEngineName, oct::kEngineVersion);
         std::printf("calibration: %s\n", calibrationPath);
         std::printf("background: per-frame mean spectrum\n");
+        std::printf("camera format: %u-bit, 8-tap 1X8 (set on the camera and in the BFML)\n",
+            static_cast<unsigned>(oct::kBitFlowBitsPerPixel));
+        std::printf("camera pixel range: 0 .. %u, stored one per uint16\n",
+            static_cast<unsigned>(oct::kCameraRawPixelMax));
         std::printf("spectral samples: %zu\n", spectralSamples);
         std::printf("a-lines: %zu\n", aLines);
         std::printf("depth bins: %zu\n", pipeline.depthBins());

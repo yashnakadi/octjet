@@ -4,6 +4,10 @@
 
 namespace oct {
 
+namespace {
+    const char* const kContext = "CUDA oct-pipeline";
+} // namespace
+
 CudaOctPipeline::CudaOctPipeline(FrameDimensions dims,
                                  const InterpolationMap& interpolationMap,
                                  const SpectralWindow& window,
@@ -47,6 +51,11 @@ void CudaOctPipeline::processToDevice(CudaRawFrameView frame) {
     realToComplex_.convert(realBufferB_, complexBuffer_);
     fft_.execute(complexBuffer_);
     imageFormer_.formImage(complexBuffer_, imageBuffer_);
+    
+    errorCode = cudaDeviceSynchronize();
+    if (errorCode != cudaSuccess) {
+        cuda_helpers::throwCuda(kContext, "oct-pipeline execution", errorCode);
+    }
 }
 
 void CudaOctPipeline::process(CudaRawFrameView frame, float* hostImage, std::size_t hostImageCount) {

@@ -36,8 +36,7 @@ void validateBitFlowGeometry(const FrameDimensions& dims, const BitFlowGeometry&
     validateBitFlowDimensions(dims);
 
     if (actual.bitsPerPix != kBitFlowBitsPerPixel) {
-        throw ProcessingError("BitFlow reported unexpected bit depth: expected " +
-            std::to_string(kBitFlowBitsPerPixel) + " bits per pixel, got " + std::to_string(actual.bitsPerPix));
+        throw ProcessingError("BitFlow reported unexpected bit depth");
     }
 
     if (actual.hROIsize != dims.spectralSamples) {
@@ -55,11 +54,18 @@ void validateBitFlowGeometry(const FrameDimensions& dims, const BitFlowGeometry&
             " a BFML whose <ysize> equals the full scan cycle");
     }
 
-    // This first implementation requires tightly packed rows: no padding.
+    // One std::uint16_t per pixel, rows tightly packed: no padding.
     const std::size_t expectedStride = dims.spectralSamples * sizeof(std::uint16_t);
     if (static_cast<std::size_t>(actual.stride) != expectedStride) {
+        const std::size_t packedStride = (dims.spectralSamples * kBitFlowBitsPerPixel + 7) / 8;
+        if (static_cast<std::size_t>(actual.stride) == packedStride) {
+            throw ProcessingError("BitFlow reported a bit-packed " + std::to_string(kBitFlowBitsPerPixel) +
+                "-bit row stride of " + std::to_string(actual.stride) + " bytes.");
+        }
+
         throw ProcessingError("BitFlow reported unexpected row stride: expected " +
-            std::to_string(expectedStride) + " bytes (packed, no padding), got " + std::to_string(actual.stride));
+            std::to_string(expectedStride) + " bytes (one std::uint16_t per pixel, no row padding), got " +
+            std::to_string(actual.stride));
     }
 
     // The interrogated geometry must describe exactly the frame the pipeline

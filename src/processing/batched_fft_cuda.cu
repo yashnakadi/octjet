@@ -124,13 +124,6 @@ void CudaBatchedComplexFft::execute(DeviceComplexFrameBuffer& buffer) {
     if (result != CUFFT_SUCCESS) {
         throwCufft("cufftExecC2C", result);
     }
-
-    // The transformed data stays on the device; synchronize so execution
-    // errors are reported here instead of in a later stage.
-    const cudaError_t errorCode = cudaDeviceSynchronize();
-    if (errorCode != cudaSuccess) {
-        cuda_helpers::throwCuda(kContext, "transform execution", errorCode);
-    }
 }
 
 } // namespace oct
