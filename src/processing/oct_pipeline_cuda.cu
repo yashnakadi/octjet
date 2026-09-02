@@ -1,5 +1,7 @@
 #include "oct/oct_pipeline.hpp"
 
+#include "cuda_helpers.cuh"
+
 #include <string>
 
 namespace oct {
@@ -51,8 +53,8 @@ void CudaOctPipeline::processToDevice(CudaRawFrameView frame) {
     realToComplex_.convert(realBufferB_, complexBuffer_);
     fft_.execute(complexBuffer_);
     imageFormer_.formImage(complexBuffer_, imageBuffer_);
-    
-    errorCode = cudaDeviceSynchronize();
+
+    const cudaError_t errorCode = cudaDeviceSynchronize();
     if (errorCode != cudaSuccess) {
         cuda_helpers::throwCuda(kContext, "oct-pipeline execution", errorCode);
     }

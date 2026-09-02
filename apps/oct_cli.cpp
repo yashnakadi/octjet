@@ -406,13 +406,6 @@ int main(int argc, char** argv) {
 
             const auto startTime = std::chrono::steady_clock::now();
 
-            // processToDevice() is fully synchronous. The background
-            // subtraction kernel reads the CUDA-accessible BitFlow
-            // acquisition buffer directly, with no host-to-device copy, and
-            // every stage ends with cudaDeviceSynchronize(). By the time this
-            // returns, that read has completed, so BitFlow may safely reuse
-            // the ring slot on a later pass. Nothing retains the
-            // CudaRawFrameView beyond this call.
             // Each acquired frame holds the whole scan cycle, but only the
             // first activeLines rows are the B-scan.
             const oct::CudaRawFrameView activeFrame = oct::activePrefixView(acquired.frame, processingDims);
