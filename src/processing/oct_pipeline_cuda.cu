@@ -2,19 +2,21 @@
 
 #include "cuda_helpers.cuh"
 
+#include <chrono>
+#include <cstdio>
 #include <string>
 
 namespace oct {
 
 namespace {
+
     const char* const kContext = "CUDA oct-pipeline";
+    constexpr std::size_t kWarmUpFrames = 5;
+
 } // namespace
 
-CudaOctPipeline::CudaOctPipeline(FrameDimensions dims,
-                                 const InterpolationMap& interpolationMap,
-                                 const SpectralWindow& window,
-                                 DispersionCoefficients dispersion,
-                                 float magnitudeEpsilon)
+CudaOctPipeline::CudaOctPipeline(FrameDimensions dims, const InterpolationMap& interpolationMap,
+    const SpectralWindow& window, DispersionCoefficients dispersion, float magnitudeEpsilon)
     : dims_(dims),
     depthBins_(0),
     imageSampleCount_(0),
@@ -47,16 +49,40 @@ void CudaOctPipeline::processToDevice(CudaRawFrameView frame) {
             std::to_string(this->dims_.aLines));
     }
 
-    backgroundSubtractor_.subtract(frame, realBufferA_);
-    kLinearizer_.linearize(realBufferA_, realBufferB_);
-    spectralWindower_.apply(realBufferB_);
-    realToComplex_.convert(realBufferB_, complexBuffer_);
-    fft_.execute(complexBuffer_);
-    imageFormer_.formImage(complexBuffer_, imageBuffer_);
+    try {
+        backgroundSubtractor_.subtract(frame, realBufferA_);
+        kLinearizer_.linearize(realBufferA_, realBufferB_);
+        spectralWindower_.apply(realBufferB_);
+        realToComplex_.convert(realBufferB_, complexBuffer_);
+        fft_.execute(complexBuffer_);
+        imageFormer_.formImage(complexBuffer_, imageBuffer_);
+    } catch (...) {
+        (void)cudaDeviceSynchronize();
+        throw;
+    }
 
     const cudaError_t errorCode = cudaDeviceSynchronize();
     if (errorCode != cudaSuccess) {
         cuda_helpers::throwCuda(kContext, "oct-pipeline execution", errorCode);
+    }
+}
+
+void CudaOctPipeline::warmUp() {
+    const std::size_t frameBytes = this->dims_.byteCount();
+    cuda_helpers::DeviceBuffer dummyFrame(kContext, frameBytes);
+    const cudaError_t memsetError = cudaMemset(dummyFrame.get(), 0, frameBytes);
+    if (memsetError != cudaSuccess) {
+        cuda_helpers::throwCuda(kContext, "clear the warm-up frame", memsetError);
+    }
+
+    const CudaRawFrameView warmUpFrame(static_cast<const std::uint16_t*>(dummyFrame.get()), this->dims_);
+    for (std::size_t i = 0; i < kWarmUpFrames; i++) {
+        const auto startTime = std::chrono::steady_clock::now();
+        processToDevice(warmUpFrame);
+        const auto endTime = std::chrono::steady_clock::now();
+
+        std::printf("warm-up frame %zu processed in %.2f ms\n", i + 1,
+            std::chrono::duration<double, std::milli>(endTime - startTime).count());
     }
 }
 

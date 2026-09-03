@@ -405,6 +405,47 @@ void testProcessToDeviceMatchesProcess() {
     }
 }
 
+// warmUp() must run the real path without throwing, leave the pipeline's
+// geometry untouched, and not change what a subsequent live frame produces.
+void testWarmUp() {
+    oct::CudaOctPipeline warmed(testDimensions(), testMap(),
+                                oct::SpectralWindow::hann(kSpectralSamples),
+                                oct::DispersionCoefficients::none());
+
+    warmed.warmUp();
+
+    // Geometry is unchanged by the warm-up.
+    CHECK(warmed.dimensions().spectralSamples == kSpectralSamples);
+    CHECK(warmed.dimensions().aLines == kALines);
+    CHECK(warmed.depthBins() == kDepthBins);
+    CHECK(warmed.imageSampleCount() == kALines * kDepthBins);
+    CHECK(warmed.imageBuffer().depthBins() == kDepthBins);
+    CHECK(warmed.imageBuffer().imageSampleCount() == kALines * kDepthBins);
+
+    // Running it twice is harmless.
+    warmed.warmUp();
+
+    const oct::RawFrame frame(testDimensions(), {100, 220, 340, 460, 580, 700, 820, 940,
+                                                 50, 90, 130, 170, 210, 250, 290, 330});
+    oct_test::CudaRawTestFrame stagedFrame(frame);
+
+    std::vector<float> afterWarmUp(warmed.imageSampleCount(), 0.0f);
+    warmed.process(stagedFrame.view(), afterWarmUp.data(), afterWarmUp.size());
+
+    // The same frame through a pipeline that was never warmed up must give
+    // bit-identical output: warm-up may not perturb any stage's state.
+    oct::CudaOctPipeline cold(testDimensions(), testMap(),
+                              oct::SpectralWindow::hann(kSpectralSamples),
+                              oct::DispersionCoefficients::none());
+    std::vector<float> withoutWarmUp(cold.imageSampleCount(), 0.0f);
+    cold.process(stagedFrame.view(), withoutWarmUp.data(), withoutWarmUp.size());
+
+    CHECK(afterWarmUp.size() == withoutWarmUp.size());
+    for (std::size_t i = 0; i < afterWarmUp.size(); i++) {
+        CHECK(afterWarmUp[i] == withoutWarmUp[i]);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -427,6 +468,7 @@ int main() {
     testFullPipelineAgainstReference();
     testZeroDispersionRegression();
     testProcessToDeviceMatchesProcess();
+    testWarmUp();
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);

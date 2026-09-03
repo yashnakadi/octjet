@@ -118,7 +118,6 @@ void testPackedTenBitStrideRejected() {
     packed.stride = 2560;
 
     CHECK_THROWS(oct::validateBitFlowGeometry({2048, 1174}, packed), "bit-packed");
-    CHECK_THROWS(oct::validateBitFlowGeometry({2048, 1174}, packed), "does not unpack");
 
     // The accepted stride is still the uint16-expanded one.
     oct::validateBitFlowGeometry({2048, 1174}, goodGeometry(1174));

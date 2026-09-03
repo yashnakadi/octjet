@@ -84,6 +84,9 @@ public:
     // The frame dimensions must match the ones given at construction.
     void processToDevice(CudaRawFrameView frame);
 
+    // Runs processToDevice() k times on a zero-filled frame
+    void warmUp();
+
     // Runs the whole pipeline and copies only the final image to the host.
     // hostImageCount must equal aLines * (spectralSamples / 2).
     void process(CudaRawFrameView frame, float* hostImage, std::size_t hostImageCount);

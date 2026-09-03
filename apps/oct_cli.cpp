@@ -353,6 +353,14 @@ int main(int argc, char** argv) {
         std::printf("display range: %.1f to %.1f dB\n", static_cast<double>(kDisplayMinDb), 
             static_cast<double>(kDisplayMaxDb));
 
+        // --- Warm-up ------------------------------------------------------
+        // Runs the full pipeline on a zero frame a few times so CUDA and
+        // cuFFT first-use costs and the GPU clock ramp are paid here, not on
+        // the first live frames. Nothing is acquiring or scanning yet.
+        std::printf("Warming up CUDA pipeline...\n");
+        pipeline.warmUp();
+        std::printf("CUDA pipeline warm-up complete.\n");
+
         // --- Live loop ----------------------------------------------------
         bool haveLastFrameId = false;
         std::uint32_t lastFrameId = 0;
