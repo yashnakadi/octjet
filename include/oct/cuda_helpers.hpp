@@ -29,5 +29,25 @@ public:
     void* get() const noexcept { return ptr_; }
 };
 
+class PinnedHostBuffer {
+private:
+    void* ptr_ = nullptr;
+
+public:
+    PinnedHostBuffer(const char* context, std::size_t bytes) {
+        const cudaError_t errorCode = cudaHostAlloc(&ptr_, bytes, cudaHostAllocDefault);
+        if (errorCode != cudaSuccess) {
+            throw ProcessingError(std::string(context) + " failed at cudaHostAlloc: " +
+                cudaGetErrorString(errorCode));
+        }
+    }
+    
+    ~PinnedHostBuffer() { cudaFreeHost(ptr_); }
+    PinnedHostBuffer(const PinnedHostBuffer&) = delete;
+    PinnedHostBuffer& operator=(const PinnedHostBuffer&) = delete;
+
+    void* get() const noexcept { return ptr_; }
+};
+
 } // namespace cuda_helpers
 } // namespace oct

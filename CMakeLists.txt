@@ -183,6 +183,10 @@ if(OCT_ENABLE_BITFLOW AND OCT_ENABLE_MCC)
 
   message(STATUS "OpenCV version: ${OpenCV_VERSION}")
 
+  # oct_cli runs its OpenCV display on a separate std::thread, which needs
+  # pthreads on Linux. Only this application is threaded; the libraries are not.
+  find_package(Threads REQUIRED)
+
   add_executable(oct_cli
     apps/oct_cli.cpp
   )
@@ -193,6 +197,7 @@ if(OCT_ENABLE_BITFLOW AND OCT_ENABLE_MCC)
       oct_mcc
       oct_core
       oct_warnings
+      Threads::Threads
       ${OpenCV_LIBS}
   )
 

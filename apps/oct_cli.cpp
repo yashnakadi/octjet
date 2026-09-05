@@ -25,12 +25,16 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -51,11 +55,19 @@ constexpr float kDisplayMinDb = 35.0f;
 constexpr float kDisplayMaxDb = 70.0f;
 const char* const kWindowName = "OCT B-scan";
 
-// Every acquired frame is processed; only every Nth processed frame is
-// downloaded and drawn.
-constexpr std::uint64_t kDisplayEveryNthFrame = 5;
+constexpr std::uint64_t kDisplayEveryNthFrame = 10;
 
 constexpr std::uint64_t kMccStatusEveryNthFrame = 100;
+
+// Ownership of the single pinned host display buffer.
+//
+//   Free       nobody is reading it; the processing thread may overwrite it
+//   Ready      it holds a fresh image the display thread has not taken yet
+//   Displaying the display thread is downloading/rendering it
+//
+// Only the processing thread performs Free -> Ready, and only the display
+// thread performs Ready -> Displaying -> Free.
+enum class DisplayState { Free, Ready, Displaying };
 
 void printUsage(std::FILE* out) {
     std::fprintf(out,
@@ -327,31 +339,120 @@ int main(int argc, char** argv) {
         std::signal(SIGTERM, handleInterrupt);
 
         // --- Display setup (once, before the loop) -------------------------
-        // One reusable host buffer for the downloaded image; never resized or
-        // reallocated inside the loop.
-        std::vector<float> displayBuffer(processingDims.aLines * pipeline.depthBins());
-
-        cv::Mat sourceImage(static_cast<int>(processingDims.aLines), static_cast<int>(pipeline.depthBins()), 
-            CV_32F, displayBuffer.data());
-
-        cv::Mat bscan;
-        cv::Mat displayImage;
-
         // 35 dB -> 0 and 70 dB -> 255, linear in between; convertTo saturates
         // outside that range for us.
         const double displayScale = 255.0 / static_cast<double>(kDisplayMaxDb - kDisplayMinDb);
         const double displayOffset = -static_cast<double>(kDisplayMinDb) * displayScale;
 
-        try {
-            cv::namedWindow(kWindowName, cv::WINDOW_NORMAL);
-        } catch (const cv::Exception& e) {
-            throw std::runtime_error(
-                std::string("cannot create the OpenCV display window: ") + e.what() +
-                " (is a desktop session available, and is DISPLAY set?)");
-        }
+        const std::size_t displayImageCount = pipeline.imageSampleCount();
+        oct::cuda_helpers::PinnedHostBuffer displayHostBuffer("OCT display buffer", displayImageCount * sizeof(float));
+        float* const displayHostImage = static_cast<float*>(displayHostBuffer.get());
 
-        std::printf("display range: %.1f to %.1f dB\n", static_cast<double>(kDisplayMinDb), 
+        std::mutex displayMutex;
+        std::condition_variable displayCondition;
+        DisplayState displayState = DisplayState::Free;
+        std::uint32_t displayFrameId = 0;
+
+        double displayDownloadMs = 0.0;
+
+        std::string displayThreadError;
+
+        // Written by the display thread, read by the processing thread for the
+        // periodic report.
+        std::atomic<std::uint64_t> displayedUpdates(0);
+        // Processing thread only.
+        std::uint64_t skippedDisplayUpdates = 0;
+
+        std::printf("display range: %.1f to %.1f dB\n", static_cast<double>(kDisplayMinDb),
             static_cast<double>(kDisplayMaxDb));
+        std::printf("display cadence: every %llu processed frames, best effort\n",
+            static_cast<unsigned long long>(kDisplayEveryNthFrame));
+
+        // --- Display thread ------------------------------------------------
+        std::thread displayThread([&]() {
+            try {
+                cv::namedWindow(kWindowName, cv::WINDOW_NORMAL);
+
+                cv::Mat sourceImage(static_cast<int>(processingDims.aLines),
+                    static_cast<int>(pipeline.depthBins()), CV_32F, displayHostImage);
+                cv::Mat bscan;
+                cv::Mat displayImage;
+
+                while (true) {
+                    std::uint32_t frameId = 0;
+                    double downloadMs = 0.0;
+                    {
+                        std::unique_lock<std::mutex> lock(displayMutex);
+                        displayCondition.wait(lock, [&]() {
+                            return displayState == DisplayState::Ready || g_stopRequested.load();
+                        });
+
+                        // Shutdown wins over a pending image
+                        if (g_stopRequested.load()) {
+                            break;
+                        }
+
+                        displayState = DisplayState::Displaying;
+                        frameId = displayFrameId;
+                        downloadMs = displayDownloadMs;
+                    }
+
+                    // The mutex is released for all of the work below.
+                    const auto renderStart = std::chrono::steady_clock::now();
+                    cv::transpose(sourceImage, bscan);
+                    bscan.convertTo(displayImage, CV_8U, displayScale, displayOffset);
+                    cv::imshow(kWindowName, displayImage);
+                    const int key = cv::waitKey(1);
+                    const auto renderEnd = std::chrono::steady_clock::now();
+
+                    if (key == 27) {
+                        g_stopRequested.store(true);
+                    }
+
+                    const double renderMs =
+                        std::chrono::duration<double, std::milli>(renderEnd - renderStart).count();
+
+                    std::printf("display frame %u:\n  download: %.2f ms\n  display: %.2f ms\n",
+                        static_cast<unsigned>(frameId), downloadMs, renderMs);
+
+                    {
+                        std::lock_guard<std::mutex> lock(displayMutex);
+                        displayState = DisplayState::Free;
+                    }
+
+                    displayedUpdates.fetch_add(1);
+                }
+
+                cv::destroyAllWindows();
+            } catch (const std::exception& e) {
+                {
+                    std::lock_guard<std::mutex> lock(displayMutex);
+                    displayThreadError = e.what();
+                    displayState = DisplayState::Free;
+                }
+                g_stopRequested.store(true);
+            } catch (...) {
+                {
+                    std::lock_guard<std::mutex> lock(displayMutex);
+                    displayThreadError = "unknown display thread failure";
+                    displayState = DisplayState::Free;
+                }
+                g_stopRequested.store(true);
+            }
+        });
+
+        struct DisplayThreadGuard {
+            std::thread& thread;
+            std::condition_variable& condition;
+
+            ~DisplayThreadGuard() {
+                g_stopRequested.store(true);
+                condition.notify_all();
+                if (thread.joinable()) {
+                    thread.join();
+                }
+            }
+        } displayThreadGuard{displayThread, displayCondition};
 
         // --- Warm-up ------------------------------------------------------
         // Runs the full pipeline on a zero frame a few times so CUDA and
@@ -433,23 +534,39 @@ int main(int argc, char** argv) {
                 std::printf("  currentScanCount: %llu\n", mccStatus.currentScanCount);
                 std::printf("  currentTotalCount: %llu\n", mccStatus.currentTotalCount);
                 std::printf("  currentIndex: %lld\n", mccStatus.currentIndex);
+                std::printf("display: %llu shown, %llu skipped\n",
+                    static_cast<unsigned long long>(displayedUpdates.load()),
+                    static_cast<unsigned long long>(skippedDisplayUpdates));
             }
 
             if ((processedFrames % kDisplayEveryNthFrame) != 0) {
                 continue;
             }
 
-            const oct::DeviceImageBuffer& image = pipeline.imageBuffer();
-            image.download(displayBuffer.data(), displayBuffer.size());
-
-            cv::transpose(sourceImage, bscan);
-            bscan.convertTo(displayImage, CV_8U, displayScale, displayOffset);
-
-            cv::imshow(kWindowName, displayImage);
-
-            if (cv::waitKey(1) == 27) {
-                g_stopRequested.store(true);
+            bool bufferFree = false;
+            {
+                std::lock_guard<std::mutex> lock(displayMutex);
+                bufferFree = (displayState == DisplayState::Free);
             }
+
+            if (!bufferFree) {
+                skippedDisplayUpdates++;
+                continue;
+            }
+
+            const auto downloadStart = std::chrono::steady_clock::now();
+            pipeline.imageBuffer().download(displayHostImage, displayImageCount);
+            const auto downloadEnd = std::chrono::steady_clock::now();
+
+            {
+                std::lock_guard<std::mutex> lock(displayMutex);
+                displayState = DisplayState::Ready;
+                displayFrameId = acquired.frameId;
+                displayDownloadMs =
+                    std::chrono::duration<double, std::milli>(downloadEnd - downloadStart).count();
+            }
+
+            displayCondition.notify_one();
         }
 
         // Normal control flow: stop acquisition, then RAII tears down the
@@ -461,15 +578,22 @@ int main(int argc, char** argv) {
         source.stop();
         scanController.stopScanAndPark();
 
-        // Display teardown must never interfere with BitFlow/CUDA cleanup.
-        try {
-            cv::destroyAllWindows();
-        } catch (const cv::Exception&) {
-            // Ignored: the window is cosmetic and the process is exiting.
+        g_stopRequested.store(true);
+        displayCondition.notify_all();
+        if (displayThread.joinable()) {
+            displayThread.join();
+        }
+
+        // Safe to read unlocked: the only other writer has been joined.
+        if (!displayThreadError.empty()) {
+            std::fprintf(stderr, "error: display thread failed: %s\n", displayThreadError.c_str());
         }
 
         std::printf("stopped after %llu frames (%llu missed)\n",
             static_cast<unsigned long long>(processedFrames), static_cast<unsigned long long>(droppedFrames));
+        std::printf("display updates: %llu shown, %llu skipped\n",
+            static_cast<unsigned long long>(displayedUpdates.load()),
+            static_cast<unsigned long long>(skippedDisplayUpdates));
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
