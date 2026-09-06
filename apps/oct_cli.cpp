@@ -21,6 +21,7 @@
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -57,13 +58,37 @@ const char* const kWindowName = "OCT B-scan";
 
 constexpr std::uint64_t kDisplayEveryNthFrame = 10;
 
-constexpr std::uint64_t kMccStatusEveryNthFrame = 100;
+constexpr std::uint64_t kDiagnosticsEveryNthFrame = 1000;
+
+struct DisplayRenderStats {
+    std::uint64_t count = 0;
+    double sumMs = 0.0;
+    double maxMs = 0.0;
+};
+
+// Nearest-rank percentile over an ascending-sorted sample vector.
+double percentileMs(const std::vector<double>& sortedSamples, double fraction) {
+    if (sortedSamples.empty()) {
+        return 0.0;
+    }
+
+    std::size_t rank = static_cast<std::size_t>(std::ceil(fraction * static_cast<double>(sortedSamples.size())));
+    if (rank == 0) {
+        rank = 1;
+    }
+
+    if (rank > sortedSamples.size()) {
+        rank = sortedSamples.size();
+    }
+
+    return sortedSamples[rank - 1];
+}
 
 // Ownership of the single pinned host display buffer.
 //
 //   Free       nobody is reading it; the processing thread may overwrite it
 //   Ready      it holds a fresh image the display thread has not taken yet
-//   Displaying the display thread is downloading/rendering it
+//   Displaying the display thread is rendering it
 //
 // Only the processing thread performs Free -> Ready, and only the display
 // thread performs Ready -> Displaying -> Free.
@@ -351,17 +376,27 @@ int main(int argc, char** argv) {
         std::mutex displayMutex;
         std::condition_variable displayCondition;
         DisplayState displayState = DisplayState::Free;
-        std::uint32_t displayFrameId = 0;
-
-        double displayDownloadMs = 0.0;
 
         std::string displayThreadError;
 
-        // Written by the display thread, read by the processing thread for the
-        // periodic report.
-        std::atomic<std::uint64_t> displayedUpdates(0);
-        // Processing thread only.
-        std::uint64_t skippedDisplayUpdates = 0;
+        // Shared: written by the display thread, drained by the processing thread at report time.
+        DisplayRenderStats displayRenderStats;
+
+        // Processing thread only, so no synchronization is needed.
+        std::vector<double> processingSamples;
+        processingSamples.reserve(kDiagnosticsEveryNthFrame);
+        std::uint64_t intervalSkipped = 0;
+        std::uint64_t intervalDownloads = 0;
+        double intervalDownloadSumMs = 0.0;
+        double intervalDownloadMaxMs = 0.0;
+
+        double intervalProcessingSumMs = 0.0;
+
+        // Whole-run totals, kept as running values so no per-frame history is retained.
+        double runProcessingSumMs = 0.0;
+        double runProcessingMaxMs = 0.0;
+        std::uint64_t totalDisplayedUpdates = 0;
+        std::uint64_t totalSkippedUpdates = 0;
 
         std::printf("display range: %.1f to %.1f dB\n", static_cast<double>(kDisplayMinDb),
             static_cast<double>(kDisplayMaxDb));
@@ -379,8 +414,6 @@ int main(int argc, char** argv) {
                 cv::Mat displayImage;
 
                 while (true) {
-                    std::uint32_t frameId = 0;
-                    double downloadMs = 0.0;
                     {
                         std::unique_lock<std::mutex> lock(displayMutex);
                         displayCondition.wait(lock, [&]() {
@@ -393,8 +426,6 @@ int main(int argc, char** argv) {
                         }
 
                         displayState = DisplayState::Displaying;
-                        frameId = displayFrameId;
-                        downloadMs = displayDownloadMs;
                     }
 
                     // The mutex is released for all of the work below.
@@ -412,15 +443,15 @@ int main(int argc, char** argv) {
                     const double renderMs =
                         std::chrono::duration<double, std::milli>(renderEnd - renderStart).count();
 
-                    std::printf("display frame %u:\n  download: %.2f ms\n  display: %.2f ms\n",
-                        static_cast<unsigned>(frameId), downloadMs, renderMs);
-
                     {
                         std::lock_guard<std::mutex> lock(displayMutex);
                         displayState = DisplayState::Free;
+                        displayRenderStats.count++;
+                        displayRenderStats.sumMs += renderMs;
+                        if (renderMs > displayRenderStats.maxMs) {
+                            displayRenderStats.maxMs = renderMs;
+                        }
                     }
-
-                    displayedUpdates.fetch_add(1);
                 }
 
                 cv::destroyAllWindows();
@@ -467,6 +498,64 @@ int main(int argc, char** argv) {
         std::uint32_t lastFrameId = 0;
         std::uint64_t processedFrames = 0;
         std::uint64_t droppedFrames = 0;
+
+        auto reportDiagnostics = [&](const char* heading, bool includeMcc) {
+            if (processingSamples.empty()) {
+                return;
+            }
+
+            // Sorted in place
+            std::sort(processingSamples.begin(), processingSamples.end());
+            const double intervalMeanMs = intervalProcessingSumMs / static_cast<double>(processingSamples.size());
+
+            // Save and reset the display thread's numbers.
+            DisplayRenderStats renderStats;
+            {
+                std::lock_guard<std::mutex> lock(displayMutex);
+                renderStats = displayRenderStats;
+                displayRenderStats = DisplayRenderStats();
+            }
+            totalDisplayedUpdates += renderStats.count;
+            totalSkippedUpdates += intervalSkipped;
+
+            std::printf("%s after %llu frames:\n", heading, static_cast<unsigned long long>(processedFrames));
+            std::printf("  processing:\n");
+            std::printf("    mean: %.2f ms\n", intervalMeanMs);
+            std::printf("    max:  %.2f ms\n", processingSamples.back());
+            std::printf("    p95:  %.2f ms\n", percentileMs(processingSamples, 0.95));
+            std::printf("    p99:  %.2f ms\n", percentileMs(processingSamples, 0.99));
+            std::printf("  display:\n");
+            std::printf("    shown: %llu\n", static_cast<unsigned long long>(renderStats.count));
+            std::printf("    skipped: %llu\n", static_cast<unsigned long long>(intervalSkipped));
+            if (intervalDownloads > 0) {
+                std::printf("    download mean: %.2f ms\n",
+                    intervalDownloadSumMs / static_cast<double>(intervalDownloads));
+                std::printf("    download max:  %.2f ms\n", intervalDownloadMaxMs);
+            }
+
+            if (renderStats.count > 0) {
+                std::printf("    display mean: %.2f ms\n",
+                    renderStats.sumMs / static_cast<double>(renderStats.count));
+                std::printf("    display max:  %.2f ms\n", renderStats.maxMs);
+            }
+
+            if (includeMcc) {
+                const oct::MccScanStatus mccStatus = scanController.status();
+                std::printf("  MCC:\n");
+                std::printf("    running: %s\n", mccStatus.running ? "yes" : "no");
+                std::printf("    currentScanCount: %llu\n", mccStatus.currentScanCount);
+                std::printf("    currentTotalCount: %llu\n", mccStatus.currentTotalCount);
+                std::printf("    currentIndex: %lld\n", mccStatus.currentIndex);
+            }
+
+            // clear() keeps the reserved capacity, so no reallocation happens.
+            processingSamples.clear();
+            intervalSkipped = 0;
+            intervalDownloads = 0;
+            intervalDownloadSumMs = 0.0;
+            intervalDownloadMaxMs = 0.0;
+            intervalProcessingSumMs = 0.0;
+        };
 
         // The AO engine arms and then waits at waveform sample 0,
         // because XDPCR receives no pulses until the Axion releases the gate.
@@ -525,48 +614,50 @@ int main(int argc, char** argv) {
             const double milliseconds = std::chrono::duration<double, std::milli>(endTime - startTime).count();
 
             processedFrames++;
-            std::printf("frame %u processed in %.2f ms\n", static_cast<unsigned>(acquired.frameId), milliseconds);
 
-            if ((processedFrames % kMccStatusEveryNthFrame) == 0) {
-                const oct::MccScanStatus mccStatus = scanController.status();
-                std::printf("MCC status:\n");
-                std::printf("  running: %s\n", mccStatus.running ? "yes" : "no");
-                std::printf("  currentScanCount: %llu\n", mccStatus.currentScanCount);
-                std::printf("  currentTotalCount: %llu\n", mccStatus.currentTotalCount);
-                std::printf("  currentIndex: %lld\n", mccStatus.currentIndex);
-                std::printf("display: %llu shown, %llu skipped\n",
-                    static_cast<unsigned long long>(displayedUpdates.load()),
-                    static_cast<unsigned long long>(skippedDisplayUpdates));
+            // Recorded, not printed. The vector was reserved for a whole
+            // interval, so this never allocates.
+            processingSamples.push_back(milliseconds);
+            runProcessingSumMs += milliseconds;
+            intervalProcessingSumMs += milliseconds;
+            if (milliseconds > runProcessingMaxMs) {
+                runProcessingMaxMs = milliseconds;
             }
 
-            if ((processedFrames % kDisplayEveryNthFrame) != 0) {
-                continue;
+            if ((processedFrames % kDisplayEveryNthFrame) == 0) {
+                bool bufferFree = false;
+                {
+                    std::lock_guard<std::mutex> lock(displayMutex);
+                    bufferFree = (displayState == DisplayState::Free);
+                }
+
+                if (!bufferFree) {
+                    intervalSkipped++;
+                } else {
+                    const auto downloadStart = std::chrono::steady_clock::now();
+                    pipeline.imageBuffer().download(displayHostImage, displayImageCount);
+                    const auto downloadEnd = std::chrono::steady_clock::now();
+
+                    const double downloadMs =
+                        std::chrono::duration<double, std::milli>(downloadEnd - downloadStart).count();
+                    intervalDownloads++;
+                    intervalDownloadSumMs += downloadMs;
+                    if (downloadMs > intervalDownloadMaxMs) {
+                        intervalDownloadMaxMs = downloadMs;
+                    }
+
+                    {
+                        std::lock_guard<std::mutex> lock(displayMutex);
+                        displayState = DisplayState::Ready;
+                    }
+
+                    displayCondition.notify_one();
+                }
             }
 
-            bool bufferFree = false;
-            {
-                std::lock_guard<std::mutex> lock(displayMutex);
-                bufferFree = (displayState == DisplayState::Free);
+            if ((processedFrames % kDiagnosticsEveryNthFrame) == 0) {
+                reportDiagnostics("OCT status", true);
             }
-
-            if (!bufferFree) {
-                skippedDisplayUpdates++;
-                continue;
-            }
-
-            const auto downloadStart = std::chrono::steady_clock::now();
-            pipeline.imageBuffer().download(displayHostImage, displayImageCount);
-            const auto downloadEnd = std::chrono::steady_clock::now();
-
-            {
-                std::lock_guard<std::mutex> lock(displayMutex);
-                displayState = DisplayState::Ready;
-                displayFrameId = acquired.frameId;
-                displayDownloadMs =
-                    std::chrono::duration<double, std::milli>(downloadEnd - downloadStart).count();
-            }
-
-            displayCondition.notify_one();
         }
 
         // Normal control flow: stop acquisition, then RAII tears down the
@@ -589,11 +680,18 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "error: display thread failed: %s\n", displayThreadError.c_str());
         }
 
+        reportDiagnostics("final partial interval", false);
+
         std::printf("stopped after %llu frames (%llu missed)\n",
             static_cast<unsigned long long>(processedFrames), static_cast<unsigned long long>(droppedFrames));
+        if (processedFrames > 0) {
+            std::printf("processing over the whole run: mean %.2f ms, max %.2f ms\n",
+                runProcessingSumMs / static_cast<double>(processedFrames), runProcessingMaxMs);
+        }
+
         std::printf("display updates: %llu shown, %llu skipped\n",
-            static_cast<unsigned long long>(displayedUpdates.load()),
-            static_cast<unsigned long long>(skippedDisplayUpdates));
+            static_cast<unsigned long long>(totalDisplayedUpdates),
+            static_cast<unsigned long long>(totalSkippedUpdates));
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());

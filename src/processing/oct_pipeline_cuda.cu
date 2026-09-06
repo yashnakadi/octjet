@@ -11,7 +11,7 @@ namespace oct {
 namespace {
 
     const char* const kContext = "CUDA oct-pipeline";
-    constexpr std::size_t kWarmUpFrames = 5;
+    constexpr std::size_t kWarmUpFrames = 20;
 
 } // namespace
 
