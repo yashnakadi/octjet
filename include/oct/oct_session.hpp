@@ -1,0 +1,158 @@
+#pragma once
+
+// The live OCT runtime, shared by every frontend.
+
+#include "oct/oct_preview.hpp"
+#include "oct/processing_error.hpp"
+#include "oct/raw_frame.hpp"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace oct {
+
+struct OctSessionConfig {
+    std::string calibrationPath;
+    std::size_t spectralSamples = 2048;
+    std::size_t activeLines = 1024;
+    float c2 = 0.0f;
+    float c3 = 0.0f;
+    double xMinVolts = -1.5;
+    double xMaxVolts = 1.5;
+    double yAmplitudeVolts = 1.0;
+    std::size_t flybackSamples = 150;
+};
+
+void validateOctSessionConfig(const OctSessionConfig& config);
+
+// Where a run currently is. Reported through the state callback.
+enum class OctSessionState {
+    Starting,   // building the pipeline, opening hardware, warming up
+    Running,    // acquiring and processing live frames
+    Stopping,   // left the loop, shutting hardware down safely
+    Stopped     // hardware is stopped and the galvos are parked
+};
+
+enum class OctLogLevel { Info, Warning };
+
+// Low-frequency diagnostics
+struct OctSessionStats {
+    // Whole run.
+    std::uint64_t processedFrames = 0;
+    std::uint64_t droppedFrames = 0;      // frames missed, from frame-ID gaps
+    double runProcessingMeanMs = 0.0;
+    double runProcessingMaxMs = 0.0;
+
+    // Processing time includes the preview-conversion kernel
+    std::uint64_t intervalFrames = 0;
+    double processingMeanMs = 0.0;
+    double processingMaxMs = 0.0;
+    double processingP95Ms = 0.0;
+    double processingP99Ms = 0.0;
+
+    // A preview is "generated" once its GPU conversion, its single device-to-host transfer, and its copy
+    // into an owned frame have all completed.
+    std::uint64_t previewsGenerated = 0;
+    std::uint64_t intervalPreviews = 0;
+
+    // The single device-to-host transfer only
+    double previewDownloadMeanMs = 0.0;
+    double previewDownloadMaxMs = 0.0;
+
+    // Accounts for building the owned frame: allocation, vector sizing, and the one host-to-host copy.
+    double previewHostFrameMeanMs = 0.0;
+    double previewHostFrameMaxMs = 0.0;
+
+    // Only populated while the scan is running.
+    bool mccStatusValid = false;
+    bool mccRunning = false;
+    unsigned long long mccCurrentScanCount = 0;
+    unsigned long long mccCurrentTotalCount = 0;
+    long long mccCurrentIndex = 0;
+};
+
+double percentileMs(const std::vector<double>& sortedSamples, double fraction);
+
+// One live acquisition run.
+// A session runs once. To acquire again, construct a new one.
+class OctSession {
+public:
+    using StateCallback = std::function<void(OctSessionState)>;
+    using StatsCallback = std::function<void(const OctSessionStats&)>;
+    using LogCallback = std::function<void(OctLogLevel, const std::string&)>;
+
+    // A finished preview, owning its pixels. The frontend may keep it for as
+    // long as it likes: it shares nothing with CUDA, pinned memory, or this
+    // session.
+    using PreviewFramePtr = std::shared_ptr<const OctPreviewFrame>;
+    using PreviewCallback = std::function<void(PreviewFramePtr)>;
+
+private:
+    OctSessionConfig config_;
+
+    // Derived once at construction so frontends can report geometry before any hardware exists.
+    std::size_t scanCycleSamples_;
+    std::size_t depthBins_;
+    FrameDimensions processingDims_;
+    FrameDimensions acquisitionDims_;
+
+    std::atomic<bool> stopRequested_;
+
+    StateCallback stateCallback_;
+    StatsCallback statsCallback_;
+    PreviewCallback previewCallback_;
+    LogCallback logCallback_;
+
+    // Diagnostics, owned entirely by the thread running run().
+    std::vector<double> processingSamples_;
+    std::uint64_t processedFrames_;
+    std::uint64_t droppedFrames_;
+    double runProcessingSumMs_;
+    double runProcessingMaxMs_;
+    std::uint64_t previewsGenerated_;
+    std::uint64_t intervalPreviews_;
+    double intervalPreviewSumMs_;
+    double intervalPreviewMaxMs_;
+    double intervalHostFrameSumMs_;
+    double intervalHostFrameMaxMs_;
+
+    void setState(OctSessionState state);
+    void log(OctLogLevel level, const std::string& message);
+
+public:
+    explicit OctSession(const OctSessionConfig& config);
+    ~OctSession();
+    OctSession(const OctSession&) = delete;
+    OctSession& operator=(const OctSession&) = delete;
+    OctSession(OctSession&&) = delete;
+    OctSession& operator=(OctSession&&) = delete;
+
+    // Callbacks must be installed before run() and not changed during it.
+    void setStateCallback(StateCallback callback) { stateCallback_ = std::move(callback); }
+    void setStatsCallback(StatsCallback callback) { statsCallback_ = std::move(callback); }
+    void setLogCallback(LogCallback callback) { logCallback_ = std::move(callback); }
+    void setPreviewCallback(PreviewCallback callback) { previewCallback_ = std::move(callback); }
+
+    const OctSessionConfig& config() const noexcept { return config_; }
+    std::size_t scanCycleSamples() const noexcept { return scanCycleSamples_; }
+    std::size_t depthBins() const noexcept { return depthBins_; }
+    FrameDimensions processingDimensions() const noexcept { return processingDims_; }
+    FrameDimensions acquisitionDimensions() const noexcept { return acquisitionDims_; }
+
+    // Blocks until stop is requested or an error occurs. Throws on failure,
+    // having already stopped BitFlow, stopped the MCC scan, and parked the
+    // galvos in that order.
+    void run();
+
+    // Safe to call from any thread, including while run() is executing and
+    // before it starts. The live loop notices at the next frame boundary.
+    void requestStop() { stopRequested_.store(true); }
+    bool stopRequested() const { return stopRequested_.load(); }
+};
+
+} // namespace oct

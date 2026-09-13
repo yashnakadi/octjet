@@ -27,8 +27,8 @@ endif()
 find_package(CUDAToolkit REQUIRED)
 
 # BitFlow live acquisition is Jetson-only hardware support. With it OFF the
-# core library and its hardware-independent tests still build; oct_cli is not
-# built because it is now purely a live-hardware application.
+# core library and its hardware-independent tests still build; oct_gui is not
+# built because it is purely a live-hardware application.
 option(OCT_ENABLE_BITFLOW "Enable BitFlow live acquisition" OFF)
 
 # MCC USB-2627 galvo scan output. Independent of BitFlow so either can be
@@ -97,6 +97,7 @@ target_compile_options(oct_warnings INTERFACE
 
 add_library(oct_core STATIC
   src/acquisition/bitflow_geometry.cpp
+  src/app/oct_session_config.cpp
   src/hardware/scan_waveform.cpp
   src/common/raw_frame.cpp
   src/processing/background_subtraction.cpp
@@ -117,10 +118,11 @@ add_library(oct_core STATIC
   src/processing/device_image_buffer_cuda.cu
   src/processing/image_formation_cuda.cu
   src/processing/oct_pipeline_cuda.cu
+  src/processing/oct_preview_cuda.cu
 )
 target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # CUDA::cudart and CUDA::cufft are PUBLIC so their include directories
-# propagate to every consumer of the public headers (tests, oct_cli).
+# propagate to every consumer of the public headers (tests, oct_gui).
 # <cufft.h> is needed publicly because DeviceComplexFrameBuffer exposes
 # cufftComplex and CudaBatchedComplexFft owns a cufftHandle.
 target_link_libraries(oct_core PUBLIC CUDA::cudart CUDA::cufft PRIVATE oct_warnings)
@@ -171,40 +173,65 @@ if(OCT_ENABLE_MCC)
   )
 endif()
 
-# oct_cli is the complete live OCT application. It requires both BitFlow
-# acquisition and MCC scan control, and uses both unconditionally, so it is
-# built only when both subsystems are enabled.
+# oct_session is the live OCT runtime: acquisition, CUDA processing, scan
+# control, preview transfer, diagnostics, and safe shutdown. It drives both
+# BitFlow and the MCC, so it is built only when both are enabled.
 #
-# OpenCV is needed only by this application for the live B-scan display, so it
-# is searched for here rather than in either library's setup: oct_core,
-# oct_bitflow, and oct_mcc all stay free of any display/UI dependency.
+# It depends on no GUI or image library, which is what keeps Qt out of the
+# engine and lets the runtime be tested without a display.
 if(OCT_ENABLE_BITFLOW AND OCT_ENABLE_MCC)
-  find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui)
-
-  message(STATUS "OpenCV version: ${OpenCV_VERSION}")
-
-  # oct_cli runs its OpenCV display on a separate std::thread, which needs
-  # pthreads on Linux. Only this application is threaded; the libraries are not.
+  # OctSession is run on a worker thread by oct_gui, so consumers need pthreads
+  # on Linux.
   find_package(Threads REQUIRED)
 
-  add_executable(oct_cli
-    apps/oct_cli.cpp
+  add_library(oct_session STATIC
+    src/app/oct_session.cpp
   )
 
-  target_link_libraries(oct_cli
-    PRIVATE
+  target_link_libraries(oct_session
+    PUBLIC
       oct_bitflow
       oct_mcc
       oct_core
-      oct_warnings
       Threads::Threads
-      ${OpenCV_LIBS}
+    PRIVATE
+      oct_warnings
   )
 
-  target_include_directories(oct_cli
-    PRIVATE
-      ${OpenCV_INCLUDE_DIRS}
-  )
+  # oct_gui is the user-facing frontend. Qt is confined to this target: the
+  # shared libraries never see it.
+  #
+  # Qt5 is what JetPack 5.1.2 / Ubuntu 20.04 ships.
+  find_package(Qt5 QUIET COMPONENTS Widgets)
+
+  if(Qt5_FOUND)
+    message(STATUS "Qt5 Widgets version: ${Qt5Widgets_VERSION}")
+
+    add_executable(oct_gui
+      apps/oct_gui.cpp
+      apps/oct_main_window.cpp
+      apps/oct_main_window.hpp
+    )
+
+    # OctMainWindow uses Q_OBJECT, so it needs moc.
+    set_target_properties(oct_gui PROPERTIES AUTOMOC ON)
+
+    target_link_libraries(oct_gui
+      PRIVATE
+        oct_session
+        oct_warnings
+        Qt5::Widgets
+    )
+
+    target_include_directories(oct_gui
+      PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/apps
+    )
+  else()
+    message(STATUS
+      "Qt5 Widgets not found: oct_gui will not be built. Install qtbase5-dev "
+      "to build the GUI. The libraries and tests are unaffected.")
+  endif()
 endif()
 
 enable_testing()
@@ -276,4 +303,14 @@ add_executable(oct_pipeline_test tests/test_oct_pipeline.cpp)
 target_link_libraries(oct_pipeline_test PRIVATE oct_core oct_warnings)
 target_include_directories(oct_pipeline_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
 add_test(NAME oct_pipeline COMMAND oct_pipeline_test)
+
+# The session's configuration validation and diagnostic arithmetic are
+# hardware-free, so they test on any host even without the BitFlow/MCC SDKs.
+add_executable(oct_session_config_test tests/test_oct_session_config.cpp)
+target_link_libraries(oct_session_config_test PRIVATE oct_core oct_warnings)
+add_test(NAME oct_session_config COMMAND oct_session_config_test)
+
+add_executable(oct_preview_test tests/test_oct_preview.cpp)
+target_link_libraries(oct_preview_test PRIVATE oct_core oct_warnings)
+add_test(NAME oct_preview COMMAND oct_preview_test)
 

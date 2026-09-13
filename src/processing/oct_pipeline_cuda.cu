@@ -29,7 +29,8 @@ CudaOctPipeline::CudaOctPipeline(FrameDimensions dims, const InterpolationMap& i
     realBufferA_(dims),
     realBufferB_(dims),
     complexBuffer_(dims),
-    imageBuffer_(dims) {
+    imageBuffer_(dims),
+    previewConverter_(dims) {
     // The image buffer validated that spectralSamples is even and computed
     // the depth geometry, so reuse its values.
     this->depthBins_ = imageBuffer_.depthBins();
@@ -38,7 +39,7 @@ CudaOctPipeline::CudaOctPipeline(FrameDimensions dims, const InterpolationMap& i
 
 CudaOctPipeline::~CudaOctPipeline() = default;
 
-void CudaOctPipeline::processToDevice(CudaRawFrameView frame) {
+void CudaOctPipeline::processToDevice(const CudaRawFrameView& frame, bool generatePreview) {
     const FrameDimensions frameDims = frame.dimensions();
     if (frameDims.spectralSamples != this->dims_.spectralSamples || frameDims.aLines != this->dims_.aLines) {
         throw ProcessingError(
@@ -56,6 +57,10 @@ void CudaOctPipeline::processToDevice(CudaRawFrameView frame) {
         realToComplex_.convert(realBufferB_, complexBuffer_);
         fft_.execute(complexBuffer_);
         imageFormer_.formImage(complexBuffer_, imageBuffer_);
+
+        if (generatePreview) {
+            previewConverter_.convert(imageBuffer_);
+        }
     } catch (...) {
         (void)cudaDeviceSynchronize();
         throw;
@@ -84,6 +89,17 @@ void CudaOctPipeline::warmUp() {
         std::printf("warm-up frame %zu processed in %.2f ms\n", i + 1,
             std::chrono::duration<double, std::milli>(endTime - startTime).count());
     }
+
+    const auto previewStart = std::chrono::steady_clock::now();
+    previewConverter_.convert(imageBuffer_);
+    const auto previewEnd = std::chrono::steady_clock::now();
+
+    std::printf("warm-up preview conversion in %.2f ms\n",
+        std::chrono::duration<double, std::milli>(previewEnd - previewStart).count());
+}
+
+void CudaOctPipeline::downloadPreview(std::uint8_t* output, std::size_t outputCount) const {
+    previewConverter_.download(output, outputCount);
 }
 
 void CudaOctPipeline::process(CudaRawFrameView frame, float* hostImage, std::size_t hostImageCount) {

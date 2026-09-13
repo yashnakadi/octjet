@@ -1,0 +1,191 @@
+// Host-testable session configuration and diagnostic arithmetic.
+// Deliberately free of any BitFlow, uldaq, CUDA, or Qt dependency so it runs
+// anywhere.
+#include "oct/oct_session.hpp"
+#include "oct/processing_error.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+#define CHECK(cond)                                                        \
+    do {                                                                   \
+        if (!(cond)) {                                                     \
+            std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
+            ++g_failures;                                                  \
+        }                                                                  \
+    } while (0)
+
+template <typename Fn>
+void checkThrowsContaining(Fn&& fn, const char* needle, int line) {
+    try {
+        fn();
+        std::printf("FAIL %s:%d: expected exception containing '%s', nothing thrown\n",
+                    __FILE__, line, needle);
+        ++g_failures;
+    } catch (const std::exception& e) {
+        if (std::string(e.what()).find(needle) == std::string::npos) {
+            std::printf("FAIL %s:%d: message '%s' does not contain '%s'\n",
+                        __FILE__, line, e.what(), needle);
+            ++g_failures;
+        }
+    }
+}
+
+#define CHECK_THROWS(expr, needle) \
+    checkThrowsContaining([&] { (void)(expr); }, needle, __LINE__)
+
+// The tested 250 kHz repeated B-scan configuration.
+oct::OctSessionConfig testedConfig() {
+    oct::OctSessionConfig config;
+    config.calibrationPath = "calibration/phase.csv";
+    config.spectralSamples = 2048;
+    config.activeLines = 1024;
+    config.c2 = 0.0f;
+    config.c3 = 0.0f;
+    config.xMinVolts = -1.5;
+    config.xMaxVolts = 1.5;
+    config.yAmplitudeVolts = 1.0;
+    config.flybackSamples = 150;
+    return config;
+}
+
+void testTestedConfigurationAccepted() {
+    // The known-good setup must validate: 1024 active + 150 flyback = 1174
+    // acquisition lines at 2048 spectral samples.
+    oct::validateOctSessionConfig(testedConfig());
+
+    // A smaller-than-tested scan range is explicitly allowed.
+    oct::OctSessionConfig narrow = testedConfig();
+    narrow.xMinVolts = -0.5;
+    narrow.xMaxVolts = 0.5;
+    oct::validateOctSessionConfig(narrow);
+}
+
+void testCalibrationPathRequired() {
+    oct::OctSessionConfig config = testedConfig();
+    config.calibrationPath.clear();
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "calibration file path is required");
+}
+
+void testDispersionMustBeFinite() {
+    oct::OctSessionConfig config = testedConfig();
+    config.c2 = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "dispersion coefficients must be finite");
+
+    config = testedConfig();
+    config.c3 = std::numeric_limits<float>::infinity();
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "dispersion coefficients must be finite");
+}
+
+// The galvo envelope and acquisition geometry are enforced by the engine's
+// existing rules rather than reimplemented, so these check that the session
+// actually delegates to them.
+void testGalvoEnvelopeEnforced() {
+    oct::OctSessionConfig config = testedConfig();
+    config.xMinVolts = -1.6;
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "X minimum is outside the tested range");
+
+    config = testedConfig();
+    config.xMaxVolts = 1.6;
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "X maximum is outside the tested range");
+
+    config = testedConfig();
+    config.yAmplitudeVolts = 1.1;
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "Y amplitude is outside the tested range");
+
+    config = testedConfig();
+    config.xMinVolts = 1.5;
+    config.xMaxVolts = -1.5;
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "less than X maximum");
+
+    config = testedConfig();
+    config.xMinVolts = std::numeric_limits<double>::quiet_NaN();
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "must be finite");
+}
+
+void testScanGeometryEnforced() {
+    // Flyback is required: without it X would jump from xMax to xMin in one
+    // camera line.
+    oct::OctSessionConfig config = testedConfig();
+    config.flybackSamples = 0;
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "at least one flyback sample");
+
+    // A forward ramp needs at least two points.
+    config = testedConfig();
+    config.activeLines = 1;
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "at least 2 active");
+
+    config = testedConfig();
+    config.activeLines = 0;
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "at least 2 active");
+}
+
+void testAcquisitionGeometryEnforced() {
+    // spectralSamples is fixed by the camera.
+    oct::OctSessionConfig config = testedConfig();
+    config.spectralSamples = 1024;
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "only 2048 spectral samples");
+
+    config = testedConfig();
+    config.spectralSamples = 4096;
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "only 2048 spectral samples");
+}
+
+void testPercentiles() {
+    // 1..1000 ascending: nearest rank puts p95 at 950 and p99 at 990.
+    std::vector<double> samples;
+    for (int i = 1; i <= 1000; i++) {
+        samples.push_back(static_cast<double>(i));
+    }
+    CHECK(oct::percentileMs(samples, 0.95) == 950.0);
+    CHECK(oct::percentileMs(samples, 0.99) == 990.0);
+    CHECK(oct::percentileMs(samples, 1.0) == 1000.0);
+
+    // A single sample is its own percentile.
+    const std::vector<double> one{4.2};
+    CHECK(oct::percentileMs(one, 0.95) == 4.2);
+    CHECK(oct::percentileMs(one, 0.99) == 4.2);
+
+    // Small counts round up to the last sample rather than indexing past it.
+    std::vector<double> ten;
+    for (int i = 1; i <= 10; i++) {
+        ten.push_back(static_cast<double>(i));
+    }
+    CHECK(oct::percentileMs(ten, 0.95) == 10.0);
+    CHECK(oct::percentileMs(ten, 0.99) == 10.0);
+    CHECK(oct::percentileMs(ten, 0.5) == 5.0);
+
+    // An empty interval reports zero instead of reading out of bounds.
+    const std::vector<double> empty;
+    CHECK(oct::percentileMs(empty, 0.95) == 0.0);
+    CHECK(oct::percentileMs(empty, 0.0) == 0.0);
+
+    // A zero fraction still lands on a real sample.
+    CHECK(oct::percentileMs(ten, 0.0) == 1.0);
+}
+
+} // namespace
+
+int main() {
+    testTestedConfigurationAccepted();
+    testCalibrationPathRequired();
+    testDispersionMustBeFinite();
+    testGalvoEnvelopeEnforced();
+    testScanGeometryEnforced();
+    testAcquisitionGeometryEnforced();
+    testPercentiles();
+
+    if (g_failures != 0) {
+        std::printf("%d check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("all session configuration checks passed\n");
+    return 0;
+}

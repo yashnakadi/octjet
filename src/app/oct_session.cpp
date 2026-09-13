@@ -1,0 +1,356 @@
+// The live OCT runtime. Built only when both BitFlow and MCC support are
+// enabled, because it drives both.
+
+#include "oct/oct_session.hpp"
+
+#include "oct/bitflow_frame_source.hpp"
+#include "oct/bitflow_geometry.hpp"
+#include "oct/calibration_csv.hpp"
+#include "oct/dispersion.hpp"
+#include "oct/k_linearization.hpp"
+#include "oct/mcc_scan_controller.hpp"
+#include "oct/oct_pipeline.hpp"
+#include "oct/oct_preview.hpp"
+#include "oct/scan_waveform.hpp"
+#include "oct/spectral_window.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <memory>
+#include <string>
+
+namespace oct {
+
+namespace {
+
+constexpr std::uint64_t kDiagnosticsEveryNthFrame = 1000;
+
+constexpr std::uint64_t kPreviewEveryNthFrame = 10;
+
+std::string toString(double value, int decimals = 3) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "%.*f", decimals, value);
+    return std::string(text);
+}
+
+// Stops the hardware:
+// BitFlow stops first so the line clock goes quiet, then the MCC scan, then the galvos are parked at 0 V.
+class HardwareStopper {
+private:
+    BitFlowFrameSource& source_;
+    MccScanController& scanController_;
+    bool alreadyStopped_;
+
+public:
+    HardwareStopper(BitFlowFrameSource& source, MccScanController& scanController)
+        : source_(source), scanController_(scanController), alreadyStopped_(false) {}
+
+    ~HardwareStopper() {
+        if (alreadyStopped_) {
+            return;
+        }
+
+        try {
+            source_.stop();
+        } catch (...) {
+        }
+
+        try {
+            scanController_.stopScanAndPark();
+        } catch (...) {
+        }
+    }
+
+    HardwareStopper(const HardwareStopper&) = delete;
+    HardwareStopper& operator=(const HardwareStopper&) = delete;
+
+    // The normal path, where a failure is worth reporting.
+    void stopNow() {
+        alreadyStopped_ = true;
+        source_.stop();
+        scanController_.stopScanAndPark();
+    }
+};
+
+} // namespace
+
+OctSession::OctSession(const OctSessionConfig& config)
+    : config_(config),
+    scanCycleSamples_(0),
+    depthBins_(0),
+    processingDims_{0, 0},
+    acquisitionDims_{0, 0},
+    stopRequested_(false),
+    processedFrames_(0),
+    droppedFrames_(0),
+    runProcessingSumMs_(0.0),
+    runProcessingMaxMs_(0.0),
+    previewsGenerated_(0),
+    intervalPreviews_(0),
+    intervalPreviewSumMs_(0.0),
+    intervalPreviewMaxMs_(0.0),
+    intervalHostFrameSumMs_(0.0),
+    intervalHostFrameMaxMs_(0.0) {
+    // Rejects an unusable configuration before anything else exists.
+    validateOctSessionConfig(config_);
+
+    GalvoScanParameters scan;
+    scan.activeLines = config_.activeLines;
+    scan.flybackSamples = config_.flybackSamples;
+    scan.xMinVolts = config_.xMinVolts;
+    scan.xMaxVolts = config_.xMaxVolts;
+    scan.yAmplitudeVolts = config_.yAmplitudeVolts;
+
+    scanCycleSamples_ = oct::scanCycleSamples(scan);
+    depthBins_ = config_.spectralSamples / 2;
+    processingDims_ = FrameDimensions{config_.spectralSamples, config_.activeLines};
+    acquisitionDims_ = FrameDimensions{config_.spectralSamples, scanCycleSamples_};
+
+    processingSamples_.reserve(kDiagnosticsEveryNthFrame);
+}
+
+OctSession::~OctSession() = default;
+
+void OctSession::setState(OctSessionState state) {
+    if (stateCallback_) {
+        stateCallback_(state);
+    }
+}
+
+void OctSession::log(OctLogLevel level, const std::string& message) {
+    if (logCallback_) {
+        logCallback_(level, message);
+    }
+}
+
+void OctSession::run() {
+    setState(OctSessionState::Starting);
+
+    GalvoScanParameters scan;
+    scan.activeLines = config_.activeLines;
+    scan.flybackSamples = config_.flybackSamples;
+    scan.xMinVolts = config_.xMinVolts;
+    scan.xMaxVolts = config_.xMaxVolts;
+    scan.yAmplitudeVolts = config_.yAmplitudeVolts;
+
+    // --- One-time initialization ------------------------------------------
+    const std::vector<double> phase = readCalibrationCsv(config_.calibrationPath.c_str(), config_.spectralSamples);
+    const InterpolationMap interpolationMap = buildInterpolationMap(phase);
+    const SpectralWindow window = SpectralWindow::hann(config_.spectralSamples);
+    const DispersionCoefficients dispersion(config_.c2, config_.c3);
+
+    CudaOctPipeline pipeline(processingDims_, interpolationMap, window, dispersion);
+
+    // The one reusable transfer destination for the preview download. Purely
+    // a CUDA staging buffer owned by this thread: it is never handed to a
+    // frontend, so it needs no mutex, no state, and no shared ownership. As a
+    // local, its lifetime is exactly this run.
+    cuda_helpers::PinnedHostBuffer previewDownloadBuffer("OCT preview download", pipeline.previewSampleCount());
+    std::uint8_t* const previewDownloadPixels = static_cast<std::uint8_t*>(previewDownloadBuffer.get());
+
+    log(OctLogLevel::Info, "preview: " + std::to_string(pipeline.previewWidth()) + " x " +
+        std::to_string(pipeline.previewHeight()) + " 8-bit, every " +
+        std::to_string(kPreviewEveryNthFrame) + " frames");
+
+    const std::vector<double> xWaveform = buildGalvoXWaveform(scan);
+    const std::vector<double> yWaveform = buildGalvoYWaveform(scan);
+
+    // Declaration order is the shutdown order: source is destroyed before
+    // scanController, so BitFlow always stops before the MCC is torn down.
+    MccScanController scanController(scanCycleSamples_, xWaveform, yWaveform);
+    BitFlowFrameSource source(0, acquisitionDims_);
+
+    log(OctLogLevel::Info, "dma buffers: " + std::to_string(source.bufferCount()));
+    log(OctLogLevel::Info, "frame bytes: " + std::to_string(source.frameBytes()));
+
+    log(OctLogLevel::Info, "warming up the CUDA pipeline");
+    pipeline.warmUp();
+
+    // --- Start ------------------------------------------------------------
+    // The AO engine arms and then waits at waveform sample 0, because XDPCR
+    // receives no pulses until the Axion releases the gate.
+    HardwareStopper stopper(source, scanController);
+
+    scanController.startScanFromPark();
+
+    log(OctLogLevel::Info, "starting BitFlow acquisition");
+    source.start();
+
+    // The first acquired frame is intentionally discarded. Its EOF releases
+    // the Axion line-clock gate so the next frame's first LVAL clocks MCC AO
+    // sample 0. It is dropped before frame-ID bookkeeping begins, so its ID
+    // becomes the baseline for gap detection rather than being reported as a
+    // gap.
+    std::uint32_t lastFrameId = 0;
+    bool haveLastFrameId = false;
+    {
+        const AcquiredFrame syncFrame = source.nextFrame();
+        lastFrameId = syncFrame.frameId;
+        haveLastFrameId = true;
+        log(OctLogLevel::Info, "discarded synchronization frame " + std::to_string(syncFrame.frameId) +
+            " (its EOF releases the line-clock gate)");
+    }
+
+    setState(OctSessionState::Running);
+
+    // Drains one reporting interval. Runs on this thread only.
+    auto reportDiagnostics = [&](bool includeMcc) {
+        if (!statsCallback_ || processingSamples_.empty()) {
+            processingSamples_.clear();
+            intervalPreviews_ = 0;
+            intervalPreviewSumMs_ = 0.0;
+            intervalPreviewMaxMs_ = 0.0;
+            return;
+        }
+
+        // Sorted in place
+        std::sort(processingSamples_.begin(), processingSamples_.end());
+
+        double intervalSumMs = 0.0;
+        for (std::size_t i = 0; i < processingSamples_.size(); i++) {
+            intervalSumMs += processingSamples_[i];
+        }
+
+        OctSessionStats stats;
+        stats.processedFrames = processedFrames_;
+        stats.droppedFrames = droppedFrames_;
+        stats.runProcessingMeanMs = (processedFrames_ == 0) ? 0.0 : runProcessingSumMs_ / static_cast<double>(processedFrames_);
+        stats.runProcessingMaxMs = runProcessingMaxMs_;
+
+        stats.intervalFrames = static_cast<std::uint64_t>(processingSamples_.size());
+        stats.processingMeanMs = intervalSumMs / static_cast<double>(processingSamples_.size());
+        stats.processingMaxMs = processingSamples_.back();
+        stats.processingP95Ms = percentileMs(processingSamples_, 0.95);
+        stats.processingP99Ms = percentileMs(processingSamples_, 0.99);
+
+        stats.previewsGenerated = previewsGenerated_;
+        stats.intervalPreviews = intervalPreviews_;
+        if (intervalPreviews_ > 0) {
+            stats.previewDownloadMeanMs = intervalPreviewSumMs_ / static_cast<double>(intervalPreviews_);
+            stats.previewDownloadMaxMs = intervalPreviewMaxMs_;
+            stats.previewHostFrameMeanMs = intervalHostFrameSumMs_ / static_cast<double>(intervalPreviews_);
+            stats.previewHostFrameMaxMs = intervalHostFrameMaxMs_;
+        }
+
+        if (includeMcc) {
+            const MccScanStatus mccStatus = scanController.status();
+            stats.mccStatusValid = true;
+            stats.mccRunning = mccStatus.running;
+            stats.mccCurrentScanCount = mccStatus.currentScanCount;
+            stats.mccCurrentTotalCount = mccStatus.currentTotalCount;
+            stats.mccCurrentIndex = mccStatus.currentIndex;
+        }
+
+        statsCallback_(stats);
+
+        // clear() keeps the reserved capacity, so no reallocation happens.
+        processingSamples_.clear();
+        intervalPreviews_ = 0;
+        intervalPreviewSumMs_ = 0.0;
+        intervalPreviewMaxMs_ = 0.0;
+        intervalHostFrameSumMs_ = 0.0;
+        intervalHostFrameMaxMs_ = 0.0;
+    };
+
+    // --- Live loop --------------------------------------------------------
+    while (!stopRequested_.load()) {
+        const AcquiredFrame acquired = source.nextFrame();
+
+        if (haveLastFrameId) {
+            const std::uint32_t gap = frameIdGap(lastFrameId, acquired.frameId);
+            if (gap != 1) {
+                const std::uint32_t missed = (gap == 0) ? 0 : gap - 1;
+                droppedFrames_ += missed;
+                log(OctLogLevel::Warning, "expected frame " + std::to_string(lastFrameId + 1) +
+                    ", received frame " + std::to_string(acquired.frameId));
+            }
+        }
+
+        lastFrameId = acquired.frameId;
+        haveLastFrameId = true;
+
+        // Decided before processing
+        const bool generatePreview = ((processedFrames_ + 1) % kPreviewEveryNthFrame) == 0;
+
+        const auto startTime = std::chrono::steady_clock::now();
+
+        // Each acquired frame holds the whole scan cycle, but only the first
+        // activeLines rows are the B-scan.
+        const CudaRawFrameView activeFrame = activePrefixView(acquired.frame, processingDims_);
+        pipeline.processToDevice(activeFrame, generatePreview);
+
+        const auto endTime = std::chrono::steady_clock::now();
+        // Covers the whole of processToDevice(), so on a preview frame it
+        // includes the preview-conversion kernel too. The download and the
+        // owned-frame build below are timed separately.
+        const double processingMs = std::chrono::duration<double, std::milli>(endTime - startTime).count();
+
+        processedFrames_++;
+
+        processingSamples_.push_back(processingMs);
+        runProcessingSumMs_ += processingMs;
+        if (processingMs > runProcessingMaxMs_) {
+            runProcessingMaxMs_ = processingMs;
+        }
+
+        if (generatePreview) {
+            const auto previewStart = std::chrono::steady_clock::now();
+            pipeline.downloadPreview(previewDownloadPixels, pipeline.previewSampleCount());
+            const auto previewEnd = std::chrono::steady_clock::now();
+
+            const double previewMs =
+                std::chrono::duration<double, std::milli>(previewEnd - previewStart).count();
+
+            previewsGenerated_++;
+            intervalPreviews_++;
+            intervalPreviewSumMs_ += previewMs;
+            if (previewMs > intervalPreviewMaxMs_) {
+                intervalPreviewMaxMs_ = previewMs;
+            }
+
+            if (previewCallback_) {
+                // One host-to-host copy
+                const auto copyStart = std::chrono::steady_clock::now();
+                const PreviewFramePtr frame = makeOctPreviewFrame(previewDownloadPixels,
+                    pipeline.previewWidth(), pipeline.previewHeight());
+                const auto copyEnd = std::chrono::steady_clock::now();
+
+                const double hostFrameMs =
+                    std::chrono::duration<double, std::milli>(copyEnd - copyStart).count();
+                intervalHostFrameSumMs_ += hostFrameMs;
+                if (hostFrameMs > intervalHostFrameMaxMs_) {
+                    intervalHostFrameMaxMs_ = hostFrameMs;
+                }
+
+                previewCallback_(frame);
+            }
+            // With no callback installed nothing more happens; the frame was
+            // still converted and downloaded.
+        }
+
+        if ((processedFrames_ % kDiagnosticsEveryNthFrame) == 0) {
+            reportDiagnostics(true);
+        }
+    }
+
+    // --- Shutdown ---------------------------------------------------------
+    setState(OctSessionState::Stopping);
+
+    // Pin 50 is forced LOW by source.stop() before the MCC AO stream is
+    // stopped, so XDPCR cannot consume samples during MCC teardown and the
+    // parking writes drive a channel nothing else is writing.
+    stopper.stopNow();
+
+    // Whatever accumulated since the last full interval. The MCC block is
+    // omitted because the scan has already been stopped.
+    reportDiagnostics(false);
+
+    setState(OctSessionState::Stopped);
+    log(OctLogLevel::Info, "stopped after " + std::to_string(processedFrames_) + " frames (" +
+        std::to_string(droppedFrames_) + " missed), processing mean " +
+        toString((processedFrames_ == 0) ? 0.0 : runProcessingSumMs_ / static_cast<double>(processedFrames_), 2) +
+        " ms, max " + toString(runProcessingMaxMs_, 2) + " ms");
+}
+
+} // namespace oct

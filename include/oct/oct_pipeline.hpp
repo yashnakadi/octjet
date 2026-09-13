@@ -8,6 +8,7 @@
 #include "oct/dispersion.hpp"
 #include "oct/image_formation.hpp"
 #include "oct/k_linearization.hpp"
+#include "oct/oct_preview.hpp"
 #include "oct/processing_error.hpp"
 #include "oct/raw_frame.hpp"
 #include "oct/real_to_complex.hpp"
@@ -15,6 +16,8 @@
 #include "oct/cuda_helpers.hpp"
 
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 
 namespace oct {
 
@@ -59,6 +62,7 @@ private:
     DeviceFrameBuffer realBufferB_;
     DeviceComplexFrameBuffer complexBuffer_;
     DeviceImageBuffer imageBuffer_;
+    CudaPreviewConverter previewConverter_;
 
 public:
     CudaOctPipeline(FrameDimensions dims,
@@ -82,7 +86,8 @@ public:
 
     // Runs the whole pipeline and leaves the result in imageBuffer().
     // The frame dimensions must match the ones given at construction.
-    void processToDevice(CudaRawFrameView frame);
+    // Everything stays on the GPU: this never transfers to the host.
+    void processToDevice(const CudaRawFrameView& frame, bool generatePreview = false);
 
     // Runs processToDevice() k times on a zero-filled frame
     void warmUp();
@@ -90,6 +95,13 @@ public:
     // Runs the whole pipeline and copies only the final image to the host.
     // hostImageCount must equal aLines * (spectralSamples / 2).
     void process(CudaRawFrameView frame, float* hostImage, std::size_t hostImageCount);
+
+    std::size_t previewWidth() const noexcept { return previewConverter_.previewWidth(); }
+    std::size_t previewHeight() const noexcept { return previewConverter_.previewHeight(); }
+    std::size_t previewSampleCount() const noexcept { return previewConverter_.previewSampleCount(); }
+
+    // Copies the most recently converted GPU preview to the host.
+    void downloadPreview(std::uint8_t* output, std::size_t outputCount) const;
 };
 
 } // namespace oct

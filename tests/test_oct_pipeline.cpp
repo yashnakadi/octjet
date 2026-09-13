@@ -384,7 +384,8 @@ void testZeroDispersionRegression() {
 }
 
 // processToDevice leaves the same result in the owned image buffer that
-// process() would have downloaded.
+// process() would have downloaded, and asking for a preview does not change
+// the OCT result.
 void testProcessToDeviceMatchesProcess() {
     oct::CudaOctPipeline pipeline(testDimensions(), testMap(),
                                   oct::SpectralWindow::hann(kSpectralSamples),
@@ -403,6 +404,64 @@ void testProcessToDeviceMatchesProcess() {
     for (std::size_t i = 0; i < viaProcess.size(); i++) {
         CHECK(viaDevice[i] == viaProcess[i]);
     }
+
+    // Running the preview stage as well must leave the float image identical:
+    // it reads imageBuffer_ and writes only its own device buffer.
+    pipeline.processToDevice(stagedFrame.view(), true);
+    std::vector<float> withPreview(pipeline.imageSampleCount(), 0.0f);
+    pipeline.imageBuffer().download(withPreview.data(), withPreview.size());
+
+    for (std::size_t i = 0; i < viaProcess.size(); i++) {
+        CHECK(withPreview[i] == viaProcess[i]);
+    }
+}
+
+// The preview stage is always owned by the pipeline, but only runs on the
+// frames that ask for it.
+void testPreviewStage() {
+    oct::CudaOctPipeline pipeline(testDimensions(), testMap(),
+                                  oct::SpectralWindow::hann(kSpectralSamples),
+                                  oct::DispersionCoefficients::none());
+
+    // Geometry is available without ever running a preview: A-lines across,
+    // depth bins down.
+    CHECK(pipeline.previewWidth() == kALines);
+    CHECK(pipeline.previewHeight() == kDepthBins);
+    CHECK(pipeline.previewSampleCount() == kALines * kDepthBins);
+
+    const oct::RawFrame frame(testDimensions(), {100, 220, 340, 460, 580, 700, 820, 940,
+                                                 50, 90, 130, 170, 210, 250, 290, 330});
+    oct_test::CudaRawTestFrame stagedFrame(frame);
+
+    // Without a preview the OCT stages still run normally.
+    pipeline.processToDevice(stagedFrame.view(), false);
+
+    // With one, a preview lands on the device and downloads cleanly.
+    pipeline.processToDevice(stagedFrame.view(), true);
+
+    std::vector<std::uint8_t> preview(pipeline.previewSampleCount(), 0);
+    pipeline.downloadPreview(preview.data(), preview.size());
+
+    // Every byte must be a real conversion of the corresponding image pixel,
+    // including the transpose.
+    std::vector<float> image(pipeline.imageSampleCount(), 0.0f);
+    pipeline.imageBuffer().download(image.data(), image.size());
+
+    bool allMatch = true;
+    for (std::size_t depth = 0; depth < kDepthBins; depth++) {
+        for (std::size_t aLine = 0; aLine < kALines; aLine++) {
+            const std::uint8_t expected = oct::previewPixelFromDb(
+                image[aLine * kDepthBins + depth], oct::kPreviewMinDb, oct::kPreviewMaxDb);
+            if (preview[depth * kALines + aLine] != expected) {
+                allMatch = false;
+            }
+        }
+    }
+    CHECK(allMatch);
+
+    // The download size is validated like every other transfer.
+    CHECK_THROWS(pipeline.downloadPreview(nullptr, preview.size()), "must not be null");
+    CHECK_THROWS(pipeline.downloadPreview(preview.data(), preview.size() - 1), "does not match");
 }
 
 // warmUp() must run the real path without throwing, leave the pipeline's
@@ -468,6 +527,7 @@ int main() {
     testFullPipelineAgainstReference();
     testZeroDispersionRegression();
     testProcessToDeviceMatchesProcess();
+    testPreviewStage();
     testWarmUp();
 
     if (g_failures != 0) {
