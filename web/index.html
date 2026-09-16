@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>OCT Control</title>
+    <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+    <main>
+        <h1>OCT Control</h1>
+
+        <p class="status">
+            Status: <span id="status" class="connecting">Connecting</span>
+        </p>
+
+        <form id="send-form" class="send-row" autocomplete="off">
+            <input id="message" type="text" value="hello" aria-label="Message to send">
+            <button id="send" type="submit">Send</button>
+        </form>
+
+        <h2>Server</h2>
+        <pre id="log" aria-live="polite"></pre>
+    </main>
+
+    <script src="/app.js"></script>
+</body>
+</html>

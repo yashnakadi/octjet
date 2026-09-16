@@ -1,0 +1,85 @@
+body {
+    margin: 0;
+    padding: 1.5rem;
+    background: #101010;
+    color: #e0e0e0;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    line-height: 1.5;
+}
+
+main {
+    max-width: 42rem;
+    margin: 0 auto;
+}
+
+h1 {
+    margin: 0 0 1rem;
+    font-size: 1.5rem;
+}
+
+h2 {
+    margin: 1.5rem 0 0.5rem;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #a0a0a0;
+}
+
+.status {
+    margin: 0 0 1rem;
+}
+
+#status {
+    font-weight: 600;
+}
+
+#status.connecting { color: #d0a020; }
+#status.connected { color: #40b040; }
+#status.disconnected { color: #a0a0a0; }
+#status.error { color: #d04040; }
+
+.send-row {
+    display: flex;
+    gap: 0.5rem;
+}
+
+input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    padding: 0.5rem;
+    background: #1c1c1c;
+    color: #e0e0e0;
+    border: 1px solid #383838;
+    border-radius: 4px;
+    font: inherit;
+}
+
+button {
+    padding: 0.5rem 1.25rem;
+    background: #2a5db0;
+    color: #ffffff;
+    border: none;
+    border-radius: 4px;
+    font: inherit;
+    cursor: pointer;
+}
+
+button:disabled {
+    background: #333333;
+    color: #777777;
+    cursor: default;
+}
+
+pre#log {
+    margin: 0;
+    padding: 0.75rem;
+    min-height: 8rem;
+    max-height: 20rem;
+    overflow-y: auto;
+    background: #1c1c1c;
+    border: 1px solid #383838;
+    border-radius: 4px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 0.875rem;
+}

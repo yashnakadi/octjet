@@ -234,6 +234,74 @@ if(OCT_ENABLE_BITFLOW AND OCT_ENABLE_MCC)
   endif()
 endif()
 
+# --- Web control prototype ------------------------------------------------
+#
+# oct_web is a standalone HTTP + WebSocket server. It deliberately depends on
+# neither the hardware options nor Qt, so it builds and runs on its own while
+# the networking foundation is being proven.
+#
+# The route table is a separate hardware-free library so its tests need no
+# Boost, CUDA, or Qt.
+add_library(oct_web_routes STATIC
+  src/network/oct_web_routes.cpp
+)
+target_include_directories(oct_web_routes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(oct_web_routes PRIVATE oct_warnings)
+
+# Probed rather than REQUIRED so a machine without Boost can still configure
+# and build everything else.
+#
+# Only the headers are required: Beast and Asio are header-only, and
+# Boost.System became header-only in 1.69. Boost 1.71 (Ubuntu 20.04, the
+# Jetson) still ships the compiled stub, while Boost 1.87 and later removed it
+# entirely, so the component is linked only when it actually exists. Asking
+# for it as a required component would fail on newer Boost for no reason.
+find_package(Boost QUIET)
+
+if(Boost_FOUND)
+  message(STATUS "Boost version: ${Boost_VERSION}")
+
+  find_package(Threads REQUIRED)
+
+  add_executable(oct_web
+    apps/oct_web.cpp
+    src/network/oct_web_server.cpp
+  )
+
+  target_link_libraries(oct_web
+    PRIVATE
+      oct_web_routes
+      oct_warnings
+      Boost::boost
+      Threads::Threads
+  )
+
+  find_package(Boost QUIET COMPONENTS system)
+  if(TARGET Boost::system)
+    target_link_libraries(oct_web PRIVATE Boost::system)
+    message(STATUS "Boost.System: linking the compiled library")
+  else()
+    message(STATUS "Boost.System: header-only, nothing to link")
+  endif()
+
+  # The frontend is copied next to the executable and its absolute path is
+  # compiled in, so oct_web finds it regardless of the working directory it is
+  # launched from. Pass --web-root to serve from elsewhere.
+  set(OCT_WEB_ROOT "${CMAKE_CURRENT_BINARY_DIR}/web")
+  target_compile_definitions(oct_web PRIVATE OCT_WEB_DEFAULT_ROOT="${OCT_WEB_ROOT}")
+
+  add_custom_command(TARGET oct_web POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+      "${CMAKE_CURRENT_SOURCE_DIR}/web" "${OCT_WEB_ROOT}"
+    COMMENT "Copying web frontend to ${OCT_WEB_ROOT}"
+  )
+else()
+  message(STATUS
+    "Boost not found: oct_web will not be built. Install libboost-dev "
+    "(Beast and Asio are header-only) to build the web prototype. Everything "
+    "else is unaffected.")
+endif()
+
 enable_testing()
 
 # Test-only helpers (for example tests/cuda_raw_test_frame.hpp) live under
@@ -313,4 +381,9 @@ add_test(NAME oct_session_config COMMAND oct_session_config_test)
 add_executable(oct_preview_test tests/test_oct_preview.cpp)
 target_link_libraries(oct_preview_test PRIVATE oct_core oct_warnings)
 add_test(NAME oct_preview COMMAND oct_preview_test)
+
+# Needs no Boost, CUDA, Qt, or hardware.
+add_executable(oct_web_routes_test tests/test_oct_web_routes.cpp)
+target_link_libraries(oct_web_routes_test PRIVATE oct_web_routes oct_warnings)
+add_test(NAME oct_web_routes COMMAND oct_web_routes_test)
 
