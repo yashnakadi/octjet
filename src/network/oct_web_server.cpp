@@ -74,7 +74,6 @@ private:
         std::printf("WebSocket client connected\n");
         std::fflush(stdout);
 
-        send("connected to OCT web server");
         doRead();
     }
 
@@ -91,18 +90,7 @@ private:
             return;
         }
 
-        const std::string message = beast::buffers_to_string(buffer_.data());
         buffer_.consume(buffer_.size());
-
-        std::printf("WebSocket received: %s\n", message.c_str());
-        std::fflush(stdout);
-
-        if (message == "hello") {
-            send("hello from Jetson");
-        } else {
-            send("echo: " + message);
-        }
-
         doRead();
     }
 

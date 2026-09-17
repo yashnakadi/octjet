@@ -3,24 +3,38 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>OCT Control</title>
+    <title>OCT</title>
     <link rel="stylesheet" href="/style.css">
 </head>
 <body>
     <main>
-        <h1>OCT Control</h1>
+        <h1>OCT</h1>
 
-        <p class="status">
-            Status: <span id="status" class="connecting">Connecting</span>
-        </p>
+        <h2>Status</h2>
+        <p id="state" class="state disconnected">Disconnected</p>
 
-        <form id="send-form" class="send-row" autocomplete="off">
-            <input id="message" type="text" value="hello" aria-label="Message to send">
-            <button id="send" type="submit">Send</button>
-        </form>
+        <h2>Processing</h2>
+        <table>
+            <tbody>
+                <tr><th>Processed Frames</th><td id="processed">&ndash;</td></tr>
+                <tr><th>Missed Frames</th><td id="missed">&ndash;</td></tr>
+                <tr><th>Mean</th><td id="meanMs">&ndash;</td></tr>
+                <tr><th>Max</th><td id="maxMs">&ndash;</td></tr>
+                <tr><th>P95</th><td id="p95Ms">&ndash;</td></tr>
+                <tr><th>P99</th><td id="p99Ms">&ndash;</td></tr>
+            </tbody>
+        </table>
 
-        <h2>Server</h2>
-        <pre id="log" aria-live="polite"></pre>
+        <h2>Preview</h2>
+        <table>
+            <tbody>
+                <tr><th>Generated</th><td id="previews">&ndash;</td></tr>
+                <tr><th>D2H Mean</th><td id="d2hMeanMs">&ndash;</td></tr>
+                <tr><th>D2H Max</th><td id="d2hMaxMs">&ndash;</td></tr>
+                <tr><th>Host Frame Mean</th><td id="hostMeanMs">&ndash;</td></tr>
+                <tr><th>Host Frame Max</th><td id="hostMaxMs">&ndash;</td></tr>
+            </tbody>
+        </table>
     </main>
 
     <script src="/app.js"></script>

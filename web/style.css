@@ -24,62 +24,40 @@ h2 {
     color: #a0a0a0;
 }
 
-.status {
+.state {
     margin: 0 0 1rem;
-}
-
-#status {
+    font-size: 1.25rem;
     font-weight: 600;
 }
 
-#status.connecting { color: #d0a020; }
-#status.connected { color: #40b040; }
-#status.disconnected { color: #a0a0a0; }
-#status.error { color: #d04040; }
+.state.connecting { color: #d0a020; }
+.state.connected { color: #a0a0a0; }
+.state.starting { color: #d0a020; }
+.state.running { color: #40b040; }
+.state.stopping { color: #d0a020; }
+.state.stopped { color: #a0a0a0; }
+.state.disconnected { color: #a0a0a0; }
+.state.error { color: #d04040; }
 
-.send-row {
-    display: flex;
-    gap: 0.5rem;
+table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0 0 0.5rem;
 }
 
-input[type="text"] {
-    flex: 1;
-    min-width: 0;
-    padding: 0.5rem;
-    background: #1c1c1c;
-    color: #e0e0e0;
-    border: 1px solid #383838;
-    border-radius: 4px;
-    font: inherit;
+th, td {
+    padding: 0.35rem 0.5rem;
+    border-bottom: 1px solid #282828;
+    text-align: left;
 }
 
-button {
-    padding: 0.5rem 1.25rem;
-    background: #2a5db0;
-    color: #ffffff;
-    border: none;
-    border-radius: 4px;
-    font: inherit;
-    cursor: pointer;
+th {
+    font-weight: 400;
+    color: #a0a0a0;
 }
 
-button:disabled {
-    background: #333333;
-    color: #777777;
-    cursor: default;
-}
-
-pre#log {
-    margin: 0;
-    padding: 0.75rem;
-    min-height: 8rem;
-    max-height: 20rem;
-    overflow-y: auto;
-    background: #1c1c1c;
-    border: 1px solid #383838;
-    border-radius: 4px;
-    white-space: pre-wrap;
-    word-break: break-word;
+td {
+    text-align: right;
     font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
 }
