@@ -44,22 +44,32 @@ void logError(const char* what, const beast::error_code& error) {
     std::fprintf(stderr, "web server: %s: %s\n", what, error.message().c_str());
 }
 
+} // namespace
+
 // --- WebSocket session --------------------------------------------------
 class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
 private:
     websocket::stream<beast::tcp_stream> stream_;
+    // Received data
     beast::flat_buffer buffer_;
+    // Beast permits only one async_write in flight.
     std::deque<std::string> outgoing_;
+    // The server outlives the io_context that drives this session.
+    OctWebServer* server_;
 
+    // Start waiting for browser to send websocket message
     void doRead() {
         stream_.async_read(buffer_, beast::bind_front_handler(&WebSocketSession::onRead, shared_from_this()));
     }
 
     void onAccept(const beast::error_code& error) {
         if (error) {
+            server_->cancelWebSocketConnection();
             logError("websocket accept", error);
             return;
         }
+
+        server_->completeWebSocketConnection(shared_from_this());
 
         std::printf("WebSocket client connected\n");
         std::fflush(stdout);
@@ -117,7 +127,8 @@ private:
     }
 
 public:
-    explicit WebSocketSession(tcp::socket&& socket) : stream_(std::move(socket)) {}
+    WebSocketSession(tcp::socket&& socket, OctWebServer* server)
+        : stream_(std::move(socket)), server_(server) {}
 
     // Takes over the connection from the HTTP session that read the upgrade.
     template <typename Body, typename Allocator>
@@ -127,8 +138,7 @@ public:
             response.set(http::field::server, "oct-engine");
         }));
 
-        stream_.async_accept(request,
-            beast::bind_front_handler(&WebSocketSession::onAccept, shared_from_this()));
+        stream_.async_accept(request, beast::bind_front_handler(&WebSocketSession::onAccept, shared_from_this()));
     }
 
     void send(std::string message) {
@@ -143,6 +153,8 @@ public:
     }
 };
 
+namespace {
+
 // --- HTTP session -------------------------------------------------------
 // Reads one request, either upgrades it to a WebSocket or answers it with a
 // static file, and then keeps the connection alive for the next request.
@@ -151,6 +163,7 @@ private:
     beast::tcp_stream stream_;
     beast::flat_buffer buffer_;
     std::string webRoot_;
+    OctWebServer* server_;
     http::request<http::string_body> request_;
     std::shared_ptr<void> response_;
 
@@ -197,8 +210,7 @@ private:
         const std::string target(request_.target());
 
         if (request_.method() != http::verb::get && request_.method() != http::verb::head) {
-            auto response = makeError(http::status::method_not_allowed,
-                "only GET and HEAD are supported\n");
+            auto response = makeError(http::status::method_not_allowed, "only GET and HEAD are supported\n");
             response.set(http::field::allow, "GET, HEAD");
             send(std::move(response));
             return;
@@ -245,8 +257,14 @@ private:
                 return;
             }
 
+            if (!server_->beginWebSocketConnection()) {
+                send(makeError(http::status::conflict, "an OCT web client is already connected\n"));
+                return;
+            }
+
             stream_.expires_never();
-            std::make_shared<WebSocketSession>(stream_.release_socket())->run(std::move(request_));
+            std::make_shared<WebSocketSession>(stream_.release_socket(), server_)
+                ->run(std::move(request_));
             return;
         }
 
@@ -273,12 +291,10 @@ private:
     }
 
 public:
-    HttpSession(tcp::socket&& socket, std::string webRoot)
-        : stream_(std::move(socket)), webRoot_(std::move(webRoot)) {}
+    HttpSession(tcp::socket&& socket, std::string webRoot, OctWebServer* server)
+        : stream_(std::move(socket)), webRoot_(std::move(webRoot)), server_(server) {}
 
-    void start() {
-        net::dispatch(stream_.get_executor(), beast::bind_front_handler(&HttpSession::doRead, shared_from_this()));
-    }
+    void start() { doRead(); }
 };
 
 } // namespace
@@ -286,7 +302,7 @@ public:
 OctWebServer::OctWebServer(net::io_context& ioContext, const std::string& address, unsigned short port,
     std::string webRoot)
     : ioContext_(ioContext),
-    acceptor_(net::make_strand(ioContext)),
+    acceptor_(ioContext),
     endpoint_(net::ip::make_address(address), port),
     webRoot_(std::move(webRoot)) {
     acceptor_.open(endpoint_.protocol());
@@ -299,9 +315,34 @@ void OctWebServer::start() {
     accept();
 }
 
+bool OctWebServer::beginWebSocketConnection() {
+    if (webSocketPending_ || !client_.expired()) {
+        return false;
+    }
+
+    webSocketPending_ = true;
+    return true;
+}
+
+void OctWebServer::completeWebSocketConnection(const std::shared_ptr<WebSocketSession>& client) {
+    client_ = client;
+    webSocketPending_ = false;
+}
+
+void OctWebServer::cancelWebSocketConnection() {
+    webSocketPending_ = false;
+}
+
+void OctWebServer::publish(std::string message) {
+    net::post(ioContext_, [this, text = std::move(message)]() mutable {
+        if (const std::shared_ptr<WebSocketSession> client = client_.lock()) {
+            client->send(std::move(text));
+        }
+    });
+}
+
 void OctWebServer::accept() {
-    // Each connection gets its own strand.
-    acceptor_.async_accept(net::make_strand(ioContext_),
+    acceptor_.async_accept(ioContext_,
         beast::bind_front_handler(&OctWebServer::onAccept, this));
 }
 
@@ -309,7 +350,7 @@ void OctWebServer::onAccept(const boost::system::error_code& error, tcp::socket 
     if (error) {
         logError("accept", error);
     } else {
-        std::make_shared<HttpSession>(std::move(socket), webRoot_)->start();
+        std::make_shared<HttpSession>(std::move(socket), webRoot_, this)->start();
     }
 
     accept();
