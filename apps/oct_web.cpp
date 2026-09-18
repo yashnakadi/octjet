@@ -1,4 +1,4 @@
-// oct_web: read-only web frontend for the OCT engine.
+// oct_web: web frontend for the OCT engine.
 
 #include "oct/oct_session.hpp"
 #include "oct/oct_web_server.hpp"
@@ -7,10 +7,10 @@
 #include <boost/asio/post.hpp>
 #include <boost/asio/signal_set.hpp>
 
-#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -59,17 +59,22 @@ std::string statsMessage(const oct::OctSessionStats& stats, const char* state) {
            "}";
 }
 
-const char* stateName(oct::OctSessionState state) {
+enum class AppState { Idle, Starting, Running, Stopping, Error };
+
+const char* appStateName(AppState state) {
     switch (state) {
-    case oct::OctSessionState::Starting:
+    case AppState::Idle:
+        return "idle";
+    case AppState::Starting:
         return "starting";
-    case oct::OctSessionState::Running:
+    case AppState::Running:
         return "running";
-    case oct::OctSessionState::Stopping:
+    case AppState::Stopping:
         return "stopping";
-    case oct::OctSessionState::Stopped:
-        return "stopped";
+    case AppState::Error:
+        return "error";
     }
+
     return "unknown";
 }
 
@@ -82,37 +87,147 @@ int main() {
         oct::OctWebServer server(ioContext, kBindAddress, oct::kDefaultWebPort, OCT_WEB_DEFAULT_ROOT);
         server.start();
 
-        oct::OctSession session(makeSessionConfig());
+        AppState appState = AppState::Idle;
+        std::unique_ptr<oct::OctSession> session;
+        std::thread worker;
+        bool exitWhenIdle = false;
 
-        // These fire on the OCT worker thread. publish() posts to the network
-        // io_context, so none of them performs socket I/O or blocks the
-        // acquisition loop.
-        const char* lastState = stateName(oct::OctSessionState::Starting);
+        auto publishState = [&server, &appState]() {
+            server.publish(stateMessage(appStateName(appState)));
+        };
 
-        session.setStateCallback([&server, &lastState](oct::OctSessionState state) {
-            lastState = stateName(state);
-            server.publish(stateMessage(lastState));
+        auto setState = [&appState, &publishState](AppState state) {
+            appState = state;
+            publishState();
+        };
+
+        auto onWorkerFinished = [&](bool failed) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+
+            session.reset();
+
+            setState(failed ? AppState::Error : AppState::Idle);
+
+            if (exitWhenIdle) {
+                ioContext.stop();
+            }
+        };
+
+        auto startSession = [&]() {
+            if (appState != AppState::Idle && appState != AppState::Error) {
+                return;
+            }
+
+            if (exitWhenIdle) {
+                return;
+            }
+
+            try {
+                session = std::unique_ptr<oct::OctSession>(new oct::OctSession(makeSessionConfig()));
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "error: %s\n", e.what());
+                setState(AppState::Error);
+                return;
+            }
+
+            session->setStateCallback([&ioContext, &appState, &publishState](oct::OctSessionState state) {
+                boost::asio::post(ioContext, [&appState, &publishState, state]() {
+                    switch (state) {
+                    case oct::OctSessionState::Starting:
+                        appState = AppState::Starting;
+                        break;
+                    case oct::OctSessionState::Running:
+                        appState = AppState::Running;
+                        break;
+                    case oct::OctSessionState::Stopping:
+                        appState = AppState::Stopping;
+                        break;
+                    case oct::OctSessionState::Stopped:
+                        return;
+                    }
+
+                    publishState();
+                });
+            });
+
+            session->setStatsCallback([&ioContext, &server, &appState](const oct::OctSessionStats& stats) {
+                boost::asio::post(ioContext, [&server, &appState, stats]() {
+                    server.publish(statsMessage(stats, appStateName(appState)));
+                });
+            });
+
+            session->setLogCallback([](oct::OctLogLevel level, const std::string& message) {
+                if (level == oct::OctLogLevel::Warning) {
+                    std::fprintf(stderr, "warning: %s\n", message.c_str());
+                } else {
+                    std::printf("%s\n", message.c_str());
+                    std::fflush(stdout);
+                }
+            });
+
+            setState(AppState::Starting);
+
+            oct::OctSession* const running = session.get();
+            worker = std::thread([running, &ioContext, &onWorkerFinished]() {
+                bool failed = false;
+                try {
+                    running->run();
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "error: %s\n", e.what());
+                    failed = true;
+                } catch (...) {
+                    std::fprintf(stderr, "error: unknown session failure\n");
+                    failed = true;
+                }
+
+                // One OCT run ending never stops the web server.
+                boost::asio::post(ioContext, [&onWorkerFinished, failed]() {
+                    onWorkerFinished(failed);
+                });
+            });
+        };
+
+        auto stopSession = [&session]() {
+            if (session) {
+                session->requestStop();
+            }
+        };
+
+        server.setCommandCallback([&startSession, &stopSession](const std::string& message) {
+            if (message == "{\"command\":\"start\"}") {
+                startSession();
+            } else if (message == "{\"command\":\"stop\"}") {
+                stopSession();
+            }
         });
 
-        session.setStatsCallback([&server, &lastState](const oct::OctSessionStats& stats) {
-            server.publish(statsMessage(stats, lastState));
-        });
+        server.setConnectCallback([&publishState]() { publishState(); });
 
-        session.setLogCallback([](oct::OctLogLevel level, const std::string& message) {
-            if (level == oct::OctLogLevel::Warning) {
-                std::fprintf(stderr, "warning: %s\n", message.c_str());
-            } else {
-                std::printf("%s\n", message.c_str());
+        server.setDisconnectCallback([&session, &stopSession]() {
+            if (session) {
+                std::printf("browser disconnected; stopping the OCT session\n");
                 std::fflush(stdout);
+                stopSession();
             }
         });
 
         boost::asio::signal_set signals(ioContext, SIGINT, SIGTERM);
-        signals.async_wait([&session](const boost::system::error_code& error, int signalNumber) {
-            if (!error) {
+        signals.async_wait([&](const boost::system::error_code& error, int) {
+            if (error) {
+                return;
+            }
+
+            exitWhenIdle = true;
+
+            if (session) {
+                // Exit is deferred until run() returns and the worker joins
                 std::printf("\nstopping; waiting for a safe hardware shutdown\n");
                 std::fflush(stdout);
-                session.requestStop();
+                session->requestStop();
+            } else {
+                ioContext.stop();
             }
         });
 
@@ -122,34 +237,17 @@ int main() {
             static_cast<unsigned>(oct::kDefaultWebPort));
         std::printf("web root: %s\n", OCT_WEB_DEFAULT_ROOT);
         std::printf("calibration: %s\n", OCT_WEB_CALIBRATION_FILE);
+        std::printf("idle; press Start in the browser to begin\n");
         std::fflush(stdout);
-
-        std::atomic<bool> sessionFailed(false);
-
-        std::thread worker([&session, &server, &ioContext, &sessionFailed]() {
-            try {
-                session.run();
-            } catch (const std::exception& e) {
-                std::fprintf(stderr, "error: %s\n", e.what());
-                sessionFailed.store(true);
-                // run() already shut the hardware down before throwing; this
-                // only tells the browser.
-                server.publish(stateMessage("error"));
-            } catch (...) {
-                std::fprintf(stderr, "error: unknown session failure\n");
-                sessionFailed.store(true);
-                server.publish(stateMessage("error"));
-            }
-
-            boost::asio::post(ioContext, [&ioContext]() { ioContext.stop(); });
-        });
 
         ioContext.run();
 
-        worker.join();
+        if (worker.joinable()) {
+            worker.join();
+        }
 
         std::printf("stopped\n");
-        return sessionFailed.load() ? 1 : 0;
+        return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());
         return 1;

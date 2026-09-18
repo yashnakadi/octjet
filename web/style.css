@@ -39,6 +39,12 @@ h2 {
 .state.disconnected { color: #a0a0a0; }
 .state.error { color: #d04040; }
 
+.controls {
+    display: flex;
+    gap: 0.5rem;
+    margin: 0 0 1.5rem;
+}
+
 table {
     width: 100%;
     border-collapse: collapse;

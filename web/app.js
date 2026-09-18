@@ -8,6 +8,8 @@
 
 (function () {
     const stateElement = document.getElementById("state");
+    const startButton = document.getElementById("start");
+    const stopButton = document.getElementById("stop");
 
     // Counts are shown as-is; everything else is a millisecond duration.
     const countFields = ["processed", "missed", "previews"];
@@ -45,8 +47,15 @@
         });
     }
 
+    function applyButtons(name) {
+        const connected = socket !== null && socket.readyState === WebSocket.OPEN;
+        const canStart = connected && (name === "idle" || name === "error");
+        const canStop = connected && (name === "starting" || name === "running");
+        startButton.disabled = !canStart;
+        stopButton.disabled = !canStop;
+    }
+
     function applyState(name) {
-        // The server sends the session's own lifecycle, plus "error".
         const labels = {
             starting: "Starting",
             running: "Running",
@@ -54,7 +63,9 @@
             stopped: "Stopped",
             error: "Error"
         };
+
         setState(labels[name] || name, name);
+        applyButtons(name);
     }
 
     function webSocketUrl() {
@@ -62,13 +73,19 @@
         return protocol + "//" + window.location.host + "/ws";
     }
 
+    function sendCommand(command) {
+        if (socket === null || socket.readyState !== WebSocket.OPEN) {
+            return;
+        }
+
+        socket.send("{\"command\":\"" + command + "\"}");
+    }
+
     function connect() {
         setState("Connecting", "connecting");
         socket = new WebSocket(webSocketUrl());
 
         socket.onopen = function () {
-            // The real state arrives with the next state message; until then
-            // only the transport is known to be up.
             setState("Connected", "connected");
         };
 
@@ -77,15 +94,14 @@
             try {
                 message = JSON.parse(event.data);
             } catch (error) {
-                // Not JSON: nothing this page understands.
                 return;
             }
 
             if (message.type === "state") {
                 applyState(message.state);
             } else if (message.type === "stats") {
-                // Stats restate the state, so a browser that joins mid-run
-                // shows the right status without waiting for a transition.
+                // Stats restate the state, so a browser that joins mid-run shows the right status
+                // without waiting for a transition.
                 if (typeof message.state === "string") {
                     applyState(message.state);
                 }
@@ -94,20 +110,23 @@
         };
 
         socket.onerror = function () {
-            // onclose always follows, which is where the retry is scheduled.
             setState("Error", "error");
         };
 
         socket.onclose = function () {
+            // Losing the browser stops the OCT session server-side.
+            startButton.disabled = true;
+            stopButton.disabled = true;
             if (stateElement.className.indexOf("error") === -1) {
                 setState("Disconnected", "disconnected");
             }
             socket = null;
-            // Closing the browser never stops the OCT session, so reopening
-            // simply reconnects and resumes receiving.
             window.setTimeout(connect, reconnectDelayMs);
         };
     }
+
+    startButton.addEventListener("click", function () { sendCommand("start"); });
+    stopButton.addEventListener("click", function () { sendCommand("stop"); });
 
     connect();
 })();

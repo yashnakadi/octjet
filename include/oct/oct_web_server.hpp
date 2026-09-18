@@ -10,6 +10,7 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -31,6 +32,11 @@ private:
 
     bool webSocketPending_ = false;
 
+    // Set by the application; all invoked on the networking thread.
+    std::function<void(const std::string&)> commandCallback_;
+    std::function<void()> connectCallback_;
+    std::function<void()> disconnectCallback_;
+
     void accept();
     void onAccept(const boost::system::error_code& error, boost::asio::ip::tcp::socket socket);
 
@@ -44,6 +50,21 @@ public:
     void start();
 
     void publish(std::string message);
+
+    // One text message from the browser, exactly as it is.
+    void setCommandCallback(std::function<void(const std::string&)> callback);
+
+    // The active WebSocket client connected.
+    void setConnectCallback(std::function<void()> callback);
+
+    // The active WebSocket client went away.
+    void setDisconnectCallback(std::function<void()> callback);
+
+    // Internal: called by the WebSocket session.
+    void dispatchCommand(const std::string& message);
+    void notifyConnected();
+    void notifyDisconnected();
+
     bool beginWebSocketConnection();
     void completeWebSocketConnection(const std::shared_ptr<WebSocketSession>& client);
     void cancelWebSocketConnection();

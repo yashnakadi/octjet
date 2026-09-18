@@ -46,7 +46,7 @@ void logError(const char* what, const beast::error_code& error) {
 
 } // namespace
 
-// --- WebSocket session --------------------------------------------------
+// WebSocket session
 class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
 private:
     websocket::stream<beast::tcp_stream> stream_;
@@ -56,6 +56,23 @@ private:
     std::deque<std::string> outgoing_;
     // The server outlives the io_context that drives this session.
     OctWebServer* server_;
+    // True once the handshake succeeded
+    bool connected_ = false;
+    // Disconnect is reported once, whichever operation notices it first.
+    bool disconnectReported_ = false;
+
+    void reportDisconnect() {
+        if (!connected_ || disconnectReported_) {
+            return;
+        }
+
+        disconnectReported_ = true;
+
+        std::printf("WebSocket client disconnected\n");
+        std::fflush(stdout);
+
+        server_->notifyDisconnected();
+    }
 
     // Start waiting for browser to send websocket message
     void doRead() {
@@ -70,10 +87,12 @@ private:
         }
 
         server_->completeWebSocketConnection(shared_from_this());
+        connected_ = true;
 
         std::printf("WebSocket client connected\n");
         std::fflush(stdout);
 
+        server_->notifyConnected();
         doRead();
     }
 
@@ -81,16 +100,19 @@ private:
         (void)bytesTransferred;
 
         if (error) {
-            if (isExpectedDisconnect(error)) {
-                std::printf("WebSocket client disconnected\n");
-                std::fflush(stdout);
-            } else {
+            if (!isExpectedDisconnect(error)) {
                 logError("websocket read", error);
             }
+
+            reportDisconnect();
             return;
         }
 
+        const std::string message = beast::buffers_to_string(buffer_.data());
         buffer_.consume(buffer_.size());
+
+        server_->dispatchCommand(message);
+
         doRead();
     }
 
@@ -104,7 +126,11 @@ private:
         (void)bytesTransferred;
 
         if (error) {
-            logError("websocket write", error);
+            if (!isExpectedDisconnect(error)) {
+                logError("websocket write", error);
+            }
+
+            reportDisconnect();
             return;
         }
 
@@ -143,7 +169,7 @@ public:
 
 namespace {
 
-// --- HTTP session -------------------------------------------------------
+// HTTP session
 // Reads one request, either upgrades it to a WebSocket or answers it with a
 // static file, and then keeps the connection alive for the next request.
 class HttpSession : public std::enable_shared_from_this<HttpSession> {
@@ -301,6 +327,36 @@ OctWebServer::OctWebServer(net::io_context& ioContext, const std::string& addres
 
 void OctWebServer::start() {
     accept();
+}
+
+void OctWebServer::setCommandCallback(std::function<void(const std::string&)> callback) {
+    commandCallback_ = std::move(callback);
+}
+
+void OctWebServer::setConnectCallback(std::function<void()> callback) {
+    connectCallback_ = std::move(callback);
+}
+
+void OctWebServer::setDisconnectCallback(std::function<void()> callback) {
+    disconnectCallback_ = std::move(callback);
+}
+
+void OctWebServer::dispatchCommand(const std::string& message) {
+    if (commandCallback_) {
+        commandCallback_(message);
+    }
+}
+
+void OctWebServer::notifyConnected() {
+    if (connectCallback_) {
+        connectCallback_();
+    }
+}
+
+void OctWebServer::notifyDisconnected() {
+    if (disconnectCallback_) {
+        disconnectCallback_();
+    }
 }
 
 bool OctWebServer::beginWebSocketConnection() {
