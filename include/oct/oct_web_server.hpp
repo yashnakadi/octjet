@@ -10,9 +10,11 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace oct {
 
@@ -50,6 +52,10 @@ public:
     void start();
 
     void publish(std::string message);
+
+    // Sends one binary message to the connected client.
+    // Binary messages can be disposed.
+    void publishBinary(std::vector<std::uint8_t> message);
 
     // One text message from the browser, exactly as it is.
     void setCommandCallback(std::function<void(const std::string&)> callback);

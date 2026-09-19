@@ -7,6 +7,7 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
+#include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <fstream>
@@ -14,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace oct {
 
@@ -52,8 +54,14 @@ private:
     websocket::stream<beast::tcp_stream> stream_;
     // Received data
     beast::flat_buffer buffer_;
-    // Beast permits only one async_write in flight.
-    std::deque<std::string> outgoing_;
+
+    struct OutgoingMessage {
+        bool binary = false;
+        std::vector<std::uint8_t> payload;
+    };
+
+    std::deque<OutgoingMessage> outgoing_;
+    bool previewPending_ = false;
     // The server outlives the io_context that drives this session.
     OctWebServer* server_;
     // True once the handshake succeeded
@@ -117,8 +125,9 @@ private:
     }
 
     void writeFront() {
-        stream_.text(true);
-        stream_.async_write(net::buffer(outgoing_.front()),
+        const OutgoingMessage& front = outgoing_.front();
+        stream_.binary(front.binary);
+        stream_.async_write(net::buffer(front.payload),
             beast::bind_front_handler(&WebSocketSession::onWrite, shared_from_this()));
     }
 
@@ -132,6 +141,10 @@ private:
 
             reportDisconnect();
             return;
+        }
+
+        if (outgoing_.front().binary) {
+            previewPending_ = false;
         }
 
         outgoing_.pop_front();
@@ -158,8 +171,31 @@ public:
     void send(std::string message) {
         net::post(stream_.get_executor(),
             [self = shared_from_this(), text = std::move(message)]() mutable {
+                OutgoingMessage entry;
+                entry.binary = false;
+                entry.payload.assign(text.begin(), text.end());
+
                 const bool idle = self->outgoing_.empty();
-                self->outgoing_.push_back(std::move(text));
+                self->outgoing_.push_back(std::move(entry));
+                if (idle) {
+                    self->writeFront();
+                }
+            });
+    }
+
+    void sendBinary(std::vector<std::uint8_t> message) {
+        net::post(stream_.get_executor(),
+            [self = shared_from_this(), bytes = std::move(message)]() mutable {
+                if (self->previewPending_) {
+                    return;
+                }
+
+                self->previewPending_ = true;
+                OutgoingMessage entry;
+                entry.binary = true;
+                entry.payload = std::move(bytes);
+                const bool idle = self->outgoing_.empty();
+                self->outgoing_.push_back(std::move(entry));
                 if (idle) {
                     self->writeFront();
                 }
@@ -375,6 +411,14 @@ void OctWebServer::completeWebSocketConnection(const std::shared_ptr<WebSocketSe
 
 void OctWebServer::cancelWebSocketConnection() {
     webSocketPending_ = false;
+}
+
+void OctWebServer::publishBinary(std::vector<std::uint8_t> message) {
+    net::post(ioContext_, [this, bytes = std::move(message)]() mutable {
+        if (const std::shared_ptr<WebSocketSession> client = client_.lock()) {
+            client->sendBinary(std::move(bytes));
+        }
+    });
 }
 
 void OctWebServer::publish(std::string message) {

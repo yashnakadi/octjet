@@ -9,10 +9,13 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 #include <exception>
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -31,6 +34,50 @@ oct::OctSessionConfig makeSessionConfig() {
     oct::OctSessionConfig config;
     config.calibrationPath = OCT_WEB_CALIBRATION_FILE;
     return config;
+}
+
+constexpr std::size_t kPreviewHeaderBytes = 12;
+
+void writeLittleEndian32(std::uint8_t* destination, std::uint32_t value) {
+    destination[0] = static_cast<std::uint8_t>(value & 0xFFu);
+    destination[1] = static_cast<std::uint8_t>((value >> 8) & 0xFFu);
+    destination[2] = static_cast<std::uint8_t>((value >> 16) & 0xFFu);
+    destination[3] = static_cast<std::uint8_t>((value >> 24) & 0xFFu);
+}
+
+// Binary preview packet
+//   bytes 0..3    width         uint32 little-endian
+//   bytes 4..7    height        uint32 little-endian
+//   bytes 8..11   bytesPerLine  uint32 little-endian
+//   bytes 12..    grayscale pixels, height rows of bytesPerLine bytes
+//
+// Built on the networking thread
+std::vector<std::uint8_t> makePreviewPacket(const oct::OctPreviewFrame& frame) {
+    const std::size_t maximum32 = static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+    if (frame.width == 0 || frame.height == 0 || frame.bytesPerLine < frame.width) {
+        return {};
+    }
+
+    if (frame.width > maximum32 || frame.height > maximum32 || frame.bytesPerLine > maximum32) {
+        return {};
+    }
+
+    // Guards the multiplication before it becomes a length.
+    if (frame.height > maximum32 / frame.bytesPerLine) {
+        return {};
+    }
+
+    const std::size_t pixelBytes = frame.bytesPerLine * frame.height;
+    if (frame.pixels.size() < pixelBytes) {
+        return {};
+    }
+
+    std::vector<std::uint8_t> packet(kPreviewHeaderBytes + pixelBytes);
+    writeLittleEndian32(&packet[0], static_cast<std::uint32_t>(frame.width));
+    writeLittleEndian32(&packet[4], static_cast<std::uint32_t>(frame.height));
+    writeLittleEndian32(&packet[8], static_cast<std::uint32_t>(frame.bytesPerLine));
+    std::memcpy(&packet[kPreviewHeaderBytes], frame.pixels.data(), pixelBytes);
+    return packet;
 }
 
 std::string jsonFixed(double value) {
@@ -157,6 +204,25 @@ int main() {
                     server.publish(statsMessage(stats, appStateName(appState)));
                 });
             });
+
+            session->setPreviewCallback([&ioContext, &server, previewCallbackCount = std::uint64_t{0}](
+                    oct::OctSession::PreviewFramePtr frame) mutable {
+                    previewCallbackCount++;
+                    if ((previewCallbackCount % 2) != 0) {
+                        return;
+                    }
+
+                    if (!frame) {
+                        return;
+                    }
+
+                    boost::asio::post(ioContext, [&server, frame]() {
+                        std::vector<std::uint8_t> packet = makePreviewPacket(*frame);
+                        if (!packet.empty()) {
+                            server.publishBinary(std::move(packet));
+                        }
+                    });
+                });
 
             session->setLogCallback([](oct::OctLogLevel level, const std::string& message) {
                 if (level == oct::OctLogLevel::Warning) {

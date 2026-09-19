@@ -8,6 +8,10 @@
 
 (function () {
     const stateElement = document.getElementById("state");
+    const canvas = document.getElementById("preview");
+    const context = canvas.getContext("2d");
+    let imageData = null;
+
     const startButton = document.getElementById("start");
     const stopButton = document.getElementById("stop");
 
@@ -73,6 +77,50 @@
         return protocol + "//" + window.location.host + "/ws";
     }
 
+    const previewHeaderBytes = 12;
+
+    function renderPreview(buffer) {
+        if (buffer.byteLength < previewHeaderBytes) {
+            return;
+        }
+
+        const header = new DataView(buffer, 0, previewHeaderBytes);
+        const width = header.getUint32(0, true);
+        const height = header.getUint32(4, true);
+        const bytesPerLine = header.getUint32(8, true);
+
+        if (width === 0 || height === 0 || bytesPerLine < width) {
+            return;
+        }
+        if (buffer.byteLength < previewHeaderBytes + bytesPerLine * height) {
+            return;
+        }
+
+        const pixels = new Uint8Array(buffer, previewHeaderBytes, bytesPerLine * height);
+
+        // Reallocated only when the geometry actually changes.
+        if (canvas.width !== width || canvas.height !== height || imageData === null) {
+            canvas.width = width;
+            canvas.height = height;
+            imageData = context.createImageData(width, height);
+        }
+
+        const rgba = imageData.data;
+        let destination = 0;
+        for (let y = 0; y < height; y++) {
+            let source = y * bytesPerLine;
+            for (let x = 0; x < width; x++) {
+                const value = pixels[source++];
+                rgba[destination++] = value;
+                rgba[destination++] = value;
+                rgba[destination++] = value;
+                rgba[destination++] = 255;
+            }
+        }
+
+        context.putImageData(imageData, 0, 0);
+    }
+
     function sendCommand(command) {
         if (socket === null || socket.readyState !== WebSocket.OPEN) {
             return;
@@ -84,12 +132,18 @@
     function connect() {
         setState("Connecting", "connecting");
         socket = new WebSocket(webSocketUrl());
+        socket.binaryType = "arraybuffer";
 
         socket.onopen = function () {
             setState("Connected", "connected");
         };
 
         socket.onmessage = function (event) {
+            if (event.data instanceof ArrayBuffer) {
+                renderPreview(event.data);
+                return;
+            }
+
             let message;
             try {
                 message = JSON.parse(event.data);

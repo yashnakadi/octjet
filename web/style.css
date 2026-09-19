@@ -45,6 +45,17 @@ h2 {
     margin: 0 0 1.5rem;
 }
 
+#preview {
+    display: block;
+    width: 100%;
+    max-width: 32rem;
+    margin: 0 0 1.5rem;
+    background: #000000;
+    border: 1px solid #383838;
+    /* Nearest-neighbour: this is measurement data, not a photograph. */
+    image-rendering: pixelated;
+}
+
 table {
     width: 100%;
     border-collapse: collapse;
