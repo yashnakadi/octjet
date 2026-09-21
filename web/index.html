@@ -3,47 +3,105 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>OCT</title>
+    <title>OCT Web</title>
     <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-    <main>
-        <h1>OCT</h1>
+    <div class="app-shell">
 
-        <h2>Status</h2>
-        <p id="state" class="state disconnected">Disconnected</p>
+        <header class="app-header">
+            <h1>OCT Web</h1>
+            <!-- The indicator dot is a ::before on the state element, so its
+                 colour follows the class app.js already sets. -->
+            <span id="headerState" class="state disconnected">Disconnected</span>
+        </header>
 
-        <div class="controls">
-            <button id="start" type="button" disabled>Start</button>
-            <button id="stop" type="button" disabled>Stop</button>
-        </div>
+        <main class="main-layout">
 
-        <h2>B-scan Preview</h2>
-        <canvas id="preview" width="16" height="16"></canvas>
+            <section class="preview-panel">
+                <h2>B-scan Preview</h2>
+                <div class="canvas-frame">
+                    <!-- Internal resolution comes from each incoming packet;
+                         CSS only scales how it is displayed. -->
+                    <canvas id="preview" width="16" height="16"></canvas>
+                </div>
+            </section>
 
-        <h2>Processing</h2>
-        <table>
-            <tbody>
-                <tr><th>Processed Frames</th><td id="processed">&ndash;</td></tr>
-                <tr><th>Missed Frames</th><td id="missed">&ndash;</td></tr>
-                <tr><th>Mean</th><td id="meanMs">&ndash;</td></tr>
-                <tr><th>Max</th><td id="maxMs">&ndash;</td></tr>
-                <tr><th>P95</th><td id="p95Ms">&ndash;</td></tr>
-                <tr><th>P99</th><td id="p99Ms">&ndash;</td></tr>
-            </tbody>
-        </table>
+            <aside class="control-panel">
 
-        <h2>Preview</h2>
-        <table>
-            <tbody>
-                <tr><th>Generated</th><td id="previews">&ndash;</td></tr>
-                <tr><th>D2H Mean</th><td id="d2hMeanMs">&ndash;</td></tr>
-                <tr><th>D2H Max</th><td id="d2hMaxMs">&ndash;</td></tr>
-                <tr><th>Host Frame Mean</th><td id="hostMeanMs">&ndash;</td></tr>
-                <tr><th>Host Frame Max</th><td id="hostMaxMs">&ndash;</td></tr>
-            </tbody>
-        </table>
-    </main>
+                <section class="panel-section">
+                    <h2>Session</h2>
+                    <div class="stat-row">
+                        <span class="stat-label">Status</span>
+                        <span id="state" class="state disconnected">Disconnected</span>
+                    </div>
+                    <div class="controls">
+                        <button id="start" type="button" class="button button-start" disabled>Start</button>
+                        <button id="stop" type="button" class="button button-stop" disabled>Stop</button>
+                    </div>
+                </section>
+
+                <section class="panel-section">
+                    <h2>Processing</h2>
+                    <div class="stat-row">
+                        <span class="stat-label">Processed</span>
+                        <span class="stat-value" id="processed">&ndash;</span>
+                    </div>
+                    <div class="stat-row">
+                        <span class="stat-label">Missed</span>
+                        <span class="stat-value" id="missed">&ndash;</span>
+                    </div>
+                    <div class="stat-row">
+                        <span class="stat-label">Mean</span>
+                        <span class="stat-value" id="meanMs">&ndash;</span>
+                    </div>
+                    <div class="stat-row">
+                        <span class="stat-label">Max</span>
+                        <span class="stat-value" id="maxMs">&ndash;</span>
+                    </div>
+                    <div class="stat-row">
+                        <span class="stat-label">P95</span>
+                        <span class="stat-value" id="p95Ms">&ndash;</span>
+                    </div>
+                    <div class="stat-row">
+                        <span class="stat-label">P99</span>
+                        <span class="stat-value" id="p99Ms">&ndash;</span>
+                    </div>
+                </section>
+
+                <section class="panel-section">
+                    <h2>Preview</h2>
+                    <div class="stat-row">
+                        <span class="stat-label">Generated</span>
+                        <span class="stat-value" id="previews">&ndash;</span>
+                    </div>
+                    <div class="stat-row">
+                        <span class="stat-label">D2H Mean</span>
+                        <span class="stat-value" id="d2hMeanMs">&ndash;</span>
+                    </div>
+                    <div class="stat-row">
+                        <span class="stat-label">D2H Max</span>
+                        <span class="stat-value" id="d2hMaxMs">&ndash;</span>
+                    </div>
+                    <div class="stat-row">
+                        <span class="stat-label">Host Mean</span>
+                        <span class="stat-value" id="hostMeanMs">&ndash;</span>
+                    </div>
+                    <div class="stat-row">
+                        <span class="stat-label">Host Max</span>
+                        <span class="stat-value" id="hostMaxMs">&ndash;</span>
+                    </div>
+                </section>
+
+            </aside>
+
+        </main>
+
+        <footer class="status-bar">
+            <span id="connection">Connecting</span>
+        </footer>
+
+    </div>
 
     <script src="/app.js"></script>
 </body>

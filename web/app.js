@@ -8,6 +8,8 @@
 
 (function () {
     const stateElement = document.getElementById("state");
+    const headerStateElement = document.getElementById("headerState");
+    const connectionElement = document.getElementById("connection");
     const canvas = document.getElementById("preview");
     const context = canvas.getContext("2d");
     let imageData = null;
@@ -28,6 +30,9 @@
     function setState(text, className) {
         stateElement.textContent = text;
         stateElement.className = "state " + className;
+        // The header shows the same state; one source, two views.
+        headerStateElement.textContent = text;
+        headerStateElement.className = "state " + className;
     }
 
     function setField(id, text) {
@@ -135,6 +140,7 @@
         socket.binaryType = "arraybuffer";
 
         socket.onopen = function () {
+            connectionElement.textContent = "Connected to " + window.location.host;
             setState("Connected", "connected");
         };
 
@@ -168,6 +174,7 @@
         };
 
         socket.onclose = function () {
+            connectionElement.textContent = "Disconnected from " + window.location.host + "; reconnecting";
             // Losing the browser stops the OCT session server-side.
             startButton.disabled = true;
             stopButton.disabled = true;
