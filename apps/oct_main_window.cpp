@@ -92,6 +92,7 @@ void OctMainWindow::buildUi() {
     xMinEdit_ = new QLineEdit(QStringLiteral("-1.5"), configBox);
     xMaxEdit_ = new QLineEdit(QStringLiteral("1.5"), configBox);
     yAmplitudeEdit_ = new QLineEdit(QStringLiteral("1.0"), configBox);
+    bScansPerVolumeEdit_ = new QLineEdit(QStringLiteral("1"), configBox);
     flybackSamplesEdit_ = new QLineEdit(QStringLiteral("150"), configBox);
 
     configLayout->addRow(QStringLiteral("Spectral samples:"), spectralSamplesEdit_);
@@ -101,6 +102,7 @@ void OctMainWindow::buildUi() {
     configLayout->addRow(QStringLiteral("X min (V):"), xMinEdit_);
     configLayout->addRow(QStringLiteral("X max (V):"), xMaxEdit_);
     configLayout->addRow(QStringLiteral("Y amplitude (V):"), yAmplitudeEdit_);
+    configLayout->addRow(QStringLiteral("B-scans per volume:"), bScansPerVolumeEdit_);
     configLayout->addRow(QStringLiteral("Flyback samples:"), flybackSamplesEdit_);
     leftLayout->addWidget(configBox);
 
@@ -173,6 +175,7 @@ bool OctMainWindow::readConfig(oct::OctSessionConfig& config, QString& error) co
     const SizeField sizeFields[] = {
         {spectralSamplesEdit_, "Spectral samples", &config.spectralSamples},
         {activeLinesEdit_, "Active A-lines", &config.activeLines},
+        {bScansPerVolumeEdit_, "B-scans per volume", &config.bScansPerVolume},
         {flybackSamplesEdit_, "Flyback samples", &config.flybackSamples},
     };
 
@@ -232,6 +235,7 @@ void OctMainWindow::setConfigEnabled(bool enabled) {
     xMinEdit_->setEnabled(enabled);
     xMaxEdit_->setEnabled(enabled);
     yAmplitudeEdit_->setEnabled(enabled);
+    bScansPerVolumeEdit_->setEnabled(enabled);
     flybackSamplesEdit_->setEnabled(enabled);
 }
 

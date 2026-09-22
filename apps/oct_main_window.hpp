@@ -60,6 +60,7 @@ private:
     QLineEdit* xMinEdit_ = nullptr;
     QLineEdit* xMaxEdit_ = nullptr;
     QLineEdit* yAmplitudeEdit_ = nullptr;
+    QLineEdit* bScansPerVolumeEdit_ = nullptr;
     QLineEdit* flybackSamplesEdit_ = nullptr;
 
     QPushButton* browseButton_ = nullptr;
