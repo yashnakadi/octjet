@@ -138,6 +138,29 @@ void testAcquisitionGeometryEnforced() {
     CHECK_THROWS(oct::validateOctSessionConfig(config), "only 2048 spectral samples");
 }
 
+// bScansPerVolume reaches the galvo rules through the session config.
+void testVolumeConfiguration() {
+    // The default is the non-volumetric repeated B-scan.
+    CHECK(testedConfig().bScansPerVolume == 1);
+    oct::validateOctSessionConfig(testedConfig());
+
+    // A real volume validates.
+    oct::OctSessionConfig volume = testedConfig();
+    volume.bScansPerVolume = 100;
+    oct::validateOctSessionConfig(volume);
+
+    // Zero is refused; there is no separate enable flag.
+    oct::OctSessionConfig none = testedConfig();
+    none.bScansPerVolume = 0;
+    CHECK_THROWS(oct::validateOctSessionConfig(none), "at least 1 B-scan per volume");
+
+    // A volume whose sample count would overflow is refused before anything
+    // is allocated from it.
+    oct::OctSessionConfig huge = testedConfig();
+    huge.bScansPerVolume = std::numeric_limits<std::size_t>::max();
+    CHECK_THROWS(oct::validateOctSessionConfig(huge), "volume sample count overflows");
+}
+
 void testPercentiles() {
     // 1..1000 ascending: nearest rank puts p95 at 950 and p99 at 990.
     std::vector<double> samples;
@@ -180,6 +203,7 @@ int main() {
     testGalvoEnvelopeEnforced();
     testScanGeometryEnforced();
     testAcquisitionGeometryEnforced();
+    testVolumeConfiguration();
     testPercentiles();
 
     if (g_failures != 0) {

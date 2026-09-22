@@ -1,6 +1,7 @@
 #include "oct/mcc_scan_controller.hpp"
 
 #include <cstdio>
+#include <limits>
 #include <exception>
 #include <string>
 #include <thread>
@@ -28,9 +29,9 @@ constexpr double kNominalRateHz = 100000.0;
 
 } // namespace
 
-MccScanController::MccScanController(std::size_t scanCycleSamples, const std::vector<double>& xWaveform,
+MccScanController::MccScanController(std::size_t samplesPerVolume, const std::vector<double>& xWaveform,
     const std::vector<double>& yWaveform, std::size_t bufferedFrames)
-    : scanCycleSamples_(scanCycleSamples),
+    : samplesPerVolume_(samplesPerVolume),
     bufferedFrames_(bufferedFrames),
     xScanStartVolts_(0.0),
     device_(0),
@@ -38,7 +39,15 @@ MccScanController::MccScanController(std::size_t scanCycleSamples, const std::ve
     running_(false) {
     // Validates and lays out the frame-periodic interleaved buffer. Throws
     // before any hardware is touched if the scan configuration is unusable.
-    buffer_ = buildInterleavedScanBuffer(scanCycleSamples_, xWaveform, yWaveform, bufferedFrames_);
+    buffer_ = buildInterleavedScanBuffer(samplesPerVolume_, xWaveform, yWaveform, bufferedFrames_);
+
+    // ulAOutScan takes the per-channel sample count as int, which is a real
+    // API limit rather than an arbitrary cap. A large volume makes this
+    // reachable in principle, so it is checked before the device is opened.
+    if (scanCount() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw ProcessingError("AO scan count does not fit ulAOutScan's int parameter: " +
+            std::to_string(scanCount()));
+    }
 
     xScanStartVolts_ = xWaveform.front();
 

@@ -474,6 +474,212 @@ void testRampReachesTheScanStart() {
     CHECK(oct::kParkingRampDuration.count() > 0);
 }
 
+// --- Volumetric Y stepping ----------------------------------------------
+
+oct::GalvoScanParameters volumeScan(std::size_t bScansPerVolume) {
+    oct::GalvoScanParameters scan = testedScan();
+    scan.bScansPerVolume = bScansPerVolume;
+    return scan;
+}
+
+// A. The default must reproduce the pre-volumetric waveform exactly.
+void testSingleBScanIsLegacy() {
+    const oct::GalvoScanParameters scan = testedScan();
+    CHECK(scan.bScansPerVolume == 1);                    // default
+    CHECK(oct::scanCycleSamples(scan) == 1174);
+    CHECK(oct::volumeSampleCount(scan) == 1174);         // one B-scan is the whole waveform
+
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+    CHECK(x.size() == 1174);
+    CHECK(y.size() == 1174);
+
+    // Y is 0 V everywhere, not -yAmplitude, even though yAmplitude is 1.0.
+    CHECK(scan.yAmplitudeVolts == 1.0);
+    CHECK(oct::galvoYPosition(scan, 0) == 0.0);
+    bool allZero = true;
+    for (std::size_t i = 0; i < y.size(); i++) {
+        if (y[i] != 0.0) {
+            allZero = false;
+        }
+    }
+    CHECK(allZero);
+
+    // X is untouched: same endpoints as before volumetric scanning existed.
+    CHECK(x[0] == -1.5);
+    CHECK(x[1023] == 1.5);
+    CHECK(x[1173] == -1.5);
+}
+
+// B. Zero is rejected; there is no separate enable flag.
+void testZeroBScansRejected() {
+    CHECK_THROWS(oct::scanCycleSamples(volumeScan(0)), "at least 1 B-scan per volume");
+    CHECK_THROWS(oct::volumeSampleCount(volumeScan(0)), "at least 1 B-scan per volume");
+    CHECK_THROWS(oct::buildGalvoYWaveform(volumeScan(0)), "at least 1 B-scan per volume");
+    CHECK_THROWS(oct::galvoYPosition(volumeScan(0), 0), "at least 1 B-scan per volume");
+}
+
+// C and D. Position spacing, endpoints included.
+void testYPositions() {
+    const oct::GalvoScanParameters two = volumeScan(2);
+    CHECK(oct::galvoYPosition(two, 0) == -1.0);
+    CHECK(oct::galvoYPosition(two, 1) == 1.0);
+
+    const oct::GalvoScanParameters five = volumeScan(5);
+    CHECK(oct::galvoYPosition(five, 0) == -1.0);
+    CHECK(oct::galvoYPosition(five, 1) == -0.5);
+    CHECK(oct::galvoYPosition(five, 2) == 0.0);
+    CHECK(oct::galvoYPosition(five, 3) == 0.5);
+    CHECK(oct::galvoYPosition(five, 4) == 1.0);
+
+    // Every position stays inside the tested Y command envelope.
+    for (std::size_t b = 0; b < 5; b++) {
+        oct::validateGalvoYCommandVolts(oct::galvoYPosition(five, b));
+    }
+
+    CHECK_THROWS(oct::galvoYPosition(five, 5), "outside the volume");
+}
+
+// I. Waveform size is one whole volume.
+void testVolumeSize() {
+    const oct::GalvoScanParameters scan = volumeScan(100);
+    CHECK(oct::scanCycleSamples(scan) == 1174);                 // still one B-scan
+    CHECK(oct::volumeSampleCount(scan) == 100 * 1174);
+    CHECK(oct::buildGalvoXWaveform(scan).size() == 117400);
+    CHECK(oct::buildGalvoYWaveform(scan).size() == 117400);
+
+    // Interleaved AO storage: two channels, N buffered volumes.
+    const std::vector<double> buffer = oct::buildInterleavedScanBuffer(
+        oct::volumeSampleCount(scan), oct::buildGalvoXWaveform(scan),
+        oct::buildGalvoYWaveform(scan), 3);
+    CHECK(buffer.size() == 117400 * 3 * 2);
+}
+
+// E. Y is perfectly still for every active sweep, at the expected plane.
+void testYHeldDuringActiveScans() {
+    const oct::GalvoScanParameters scan = volumeScan(5);
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+
+    bool allHeld = true;
+    for (std::size_t b = 0; b < 5; b++) {
+        const double expected = oct::galvoYPosition(scan, b);
+        const std::size_t base = b * 1174;
+        for (std::size_t i = 0; i < 1024; i++) {
+            if (y[base + i] != expected) {
+                allHeld = false;
+            }
+        }
+    }
+    CHECK(allHeld);
+}
+
+// F and G. Y moves only during flyback, lands exactly on the next position,
+// and the last flyback returns to the first position.
+void testYStepsDuringFlyback() {
+    const oct::GalvoScanParameters scan = volumeScan(5);
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+
+    bool transitionsCorrect = true;
+    for (std::size_t b = 0; b < 5; b++) {
+        const std::size_t base = b * 1174;
+        const double currentY = oct::galvoYPosition(scan, b);
+        const double nextY = oct::galvoYPosition(scan, (b + 1) % 5);
+
+        // Last active sample still holds this B-scan's plane.
+        if (y[base + 1023] != currentY) {
+            transitionsCorrect = false;
+        }
+        // Last flyback sample is exactly the next plane.
+        if (y[base + 1173] != nextY) {
+            transitionsCorrect = false;
+        }
+        // Monotonic across the flyback, and strictly moving.
+        for (std::size_t j = 1; j < 150; j++) {
+            const double previous = y[base + 1024 + j - 1];
+            const double current = y[base + 1024 + j];
+            if (!((nextY > currentY) ? (current > previous) : (current < previous))) {
+                transitionsCorrect = false;
+            }
+        }
+    }
+    CHECK(transitionsCorrect);
+
+    // The first flyback runs -1.0 -> -0.5 and the final one +1.0 -> -1.0.
+    CHECK(y[1173] == -0.5);
+    CHECK(y[4 * 1174 + 1023] == 1.0);
+    CHECK(y[4 * 1174 + 1173] == -1.0);
+
+    // Repeating the buffer is continuous: the wrap lands on the first plane.
+    CHECK(y[0] == -1.0);
+    CHECK(y[4 * 1174 + 1173] == y[0]);
+}
+
+// C. Two B-scans: the simplest real volume.
+void testTwoBScanVolume() {
+    const oct::GalvoScanParameters scan = volumeScan(2);
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+    CHECK(y.size() == 2 * 1174);
+
+    CHECK(y[0] == -1.0);
+    CHECK(y[1023] == -1.0);          // held across B-scan 0
+    CHECK(y[1173] == 1.0);           // first flyback -1 -> +1
+    CHECK(y[1174] == 1.0);           // B-scan 1 starts there
+    CHECK(y[1174 + 1023] == 1.0);    // held across B-scan 1
+    CHECK(y[1174 + 1173] == -1.0);   // final flyback +1 -> -1
+}
+
+// H. Every B-scan repeats the original single-B-scan X trajectory exactly.
+void testXRepeatsPerBScan() {
+    const std::vector<double> single = oct::buildGalvoXWaveform(testedScan());
+    const std::vector<double> volume = oct::buildGalvoXWaveform(volumeScan(5));
+
+    CHECK(single.size() == 1174);
+    CHECK(volume.size() == 5 * 1174);
+
+    bool identical = true;
+    for (std::size_t b = 0; b < 5; b++) {
+        for (std::size_t i = 0; i < 1174; i++) {
+            if (volume[b * 1174 + i] != single[i]) {
+                identical = false;
+            }
+        }
+    }
+    CHECK(identical);
+}
+
+// The interleaved buffer keeps AO0 = X and AO1 = Y across a whole volume.
+void testVolumeInterleaving() {
+    const oct::GalvoScanParameters scan = volumeScan(3);
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+    const std::size_t samples = oct::volumeSampleCount(scan);
+
+    const std::vector<double> buffer = oct::buildInterleavedScanBuffer(samples, x, y, 2);
+    CHECK(buffer.size() == samples * 2 * 2);
+
+    bool layoutCorrect = true;
+    for (std::size_t i = 0; i < samples * 2; i++) {
+        const std::size_t sample = i % samples;
+        if (buffer[i * 2] != x[sample] || buffer[i * 2 + 1] != y[sample]) {
+            layoutCorrect = false;
+        }
+    }
+    CHECK(layoutCorrect);
+
+    // The repetition period is the whole volume, not one B-scan: Y at the
+    // same offset one volume later matches, but one B-scan later does not.
+    CHECK(buffer[samples * 2 + 1] == buffer[1]);
+    CHECK(buffer[1174 * 2 + 1] != buffer[1]);
+}
+
+// A volume so large the sample count would overflow is refused.
+void testVolumeOverflowRejected() {
+    oct::GalvoScanParameters scan = testedScan();
+    scan.bScansPerVolume = std::numeric_limits<std::size_t>::max();
+    CHECK_THROWS(oct::volumeSampleCount(scan), "volume sample count overflows");
+    CHECK_THROWS(oct::buildGalvoXWaveform(scan), "volume sample count overflows");
+}
+
 } // namespace
 
 int main() {
@@ -498,6 +704,16 @@ int main() {
     testDirectCommandEnvelope();
     testParkTargetIsZeroForBothAxes();
     testRampReachesTheScanStart();
+    testSingleBScanIsLegacy();
+    testZeroBScansRejected();
+    testYPositions();
+    testVolumeSize();
+    testYHeldDuringActiveScans();
+    testYStepsDuringFlyback();
+    testTwoBScanVolume();
+    testXRepeatsPerBScan();
+    testVolumeInterleaving();
+    testVolumeOverflowRejected();
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);

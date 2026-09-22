@@ -54,6 +54,19 @@ void validateGalvoScanParameters(const GalvoScanParameters& parameters) {
             std::to_string(parameters.activeLines) + " + flybackSamples=" +
             std::to_string(parameters.flybackSamples));
     }
+
+    // 1 is the non-volumetric case.
+    if (parameters.bScansPerVolume == 0) {
+        throw ProcessingError("galvo scan needs at least 1 B-scan per volume");
+    }
+
+    // The volume waveform is allocated from this product, so it is checked before anything is sized from it.
+    const std::size_t cycleSamples = parameters.activeLines + parameters.flybackSamples;
+    if (parameters.bScansPerVolume > std::numeric_limits<std::size_t>::max() / cycleSamples) {
+        throw ProcessingError("volume sample count overflows: bScansPerVolume=" +
+            std::to_string(parameters.bScansPerVolume) + " * scanCycleSamples=" +
+            std::to_string(cycleSamples));
+    }
 }
 
 std::size_t scanCycleSamples(const GalvoScanParameters& parameters) {
@@ -61,22 +74,49 @@ std::size_t scanCycleSamples(const GalvoScanParameters& parameters) {
     return parameters.activeLines + parameters.flybackSamples;
 }
 
+std::size_t volumeSampleCount(const GalvoScanParameters& parameters) {
+    return parameters.bScansPerVolume * scanCycleSamples(parameters);
+}
+
+double galvoYPosition(const GalvoScanParameters& parameters, std::size_t bScanIndex) {
+    validateGalvoScanParameters(parameters);
+
+    if (bScanIndex >= parameters.bScansPerVolume) {
+        throw ProcessingError("B-scan index " + std::to_string(bScanIndex) +
+            " is outside the volume of " + std::to_string(parameters.bScansPerVolume) + " B-scans");
+    }
+
+    if (parameters.bScansPerVolume == 1) {
+        return 0.0;
+    }
+
+    // Evenly spaced, both endpoints included.
+    const double span = 2.0 * parameters.yAmplitudeVolts;
+    return -parameters.yAmplitudeVolts +
+        span * static_cast<double>(bScanIndex) / static_cast<double>(parameters.bScansPerVolume - 1);
+}
+
 std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
     const std::size_t cycleSamples = scanCycleSamples(parameters);
-    std::vector<double> waveform(cycleSamples, 0.0);
+    std::vector<double> waveform(volumeSampleCount(parameters), 0.0);
 
     const double span = parameters.xMaxVolts - parameters.xMinVolts;
 
-    // Active forward sweep
-    for (std::size_t i = 0; i < parameters.activeLines; i++) {
-        const double t = static_cast<double>(i) / static_cast<double>(parameters.activeLines - 1);
-        waveform[i] = parameters.xMinVolts + span * t;
-    }
+    // Every B-scan repeats the same trajectory; only Y differs between them.
+    for (std::size_t bScan = 0; bScan < parameters.bScansPerVolume; bScan++) {
+        const std::size_t base = bScan * cycleSamples;
 
-    // Flyback
-    for (std::size_t j = 0; j < parameters.flybackSamples; j++) {
-        const double t = static_cast<double>(j + 1) / static_cast<double>(parameters.flybackSamples);
-        waveform[parameters.activeLines + j] = parameters.xMaxVolts - span * t;
+        // Active forward sweep
+        for (std::size_t i = 0; i < parameters.activeLines; i++) {
+            const double t = static_cast<double>(i) / static_cast<double>(parameters.activeLines - 1);
+            waveform[base + i] = parameters.xMinVolts + span * t;
+        }
+
+        // Flyback
+        for (std::size_t j = 0; j < parameters.flybackSamples; j++) {
+            const double t = static_cast<double>(j + 1) / static_cast<double>(parameters.flybackSamples);
+            waveform[base + parameters.activeLines + j] = parameters.xMaxVolts - span * t;
+        }
     }
 
     return waveform;
@@ -84,7 +124,32 @@ std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
 
 std::vector<double> buildGalvoYWaveform(const GalvoScanParameters& parameters) {
     const std::size_t cycleSamples = scanCycleSamples(parameters);
-    return std::vector<double>(cycleSamples, 0.0);
+    std::vector<double> waveform(volumeSampleCount(parameters), 0.0);
+
+    if (parameters.bScansPerVolume == 1) {
+        return waveform;
+    }
+
+    for (std::size_t bScan = 0; bScan < parameters.bScansPerVolume; bScan++) {
+        const std::size_t base = bScan * cycleSamples;
+
+        const double currentY = galvoYPosition(parameters, bScan);
+        const std::size_t nextBScan = (bScan + 1) % parameters.bScansPerVolume;
+        const double nextY = galvoYPosition(parameters, nextBScan);
+
+        // Held exactly still for the whole active sweep: one B-scan is one Y plane.
+        for (std::size_t i = 0; i < parameters.activeLines; i++) {
+            waveform[base + i] = currentY;
+        }
+
+        // Moved during flyback.
+        for (std::size_t j = 0; j < parameters.flybackSamples; j++) {
+            const double t = static_cast<double>(j + 1) / static_cast<double>(parameters.flybackSamples);
+            waveform[base + parameters.activeLines + j] = currentY + (nextY - currentY) * t;
+        }
+    }
+
+    return waveform;
 }
 
 void validateRampParameters(double startVolts, double endVolts, std::size_t steps) {

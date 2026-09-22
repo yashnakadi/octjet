@@ -78,6 +78,7 @@ public:
 OctSession::OctSession(const OctSessionConfig& config)
     : config_(config),
     scanCycleSamples_(0),
+    volumeSampleCount_(0),
     depthBins_(0),
     processingDims_{0, 0},
     acquisitionDims_{0, 0},
@@ -101,8 +102,10 @@ OctSession::OctSession(const OctSessionConfig& config)
     scan.xMinVolts = config_.xMinVolts;
     scan.xMaxVolts = config_.xMaxVolts;
     scan.yAmplitudeVolts = config_.yAmplitudeVolts;
+    scan.bScansPerVolume = config_.bScansPerVolume;
 
     scanCycleSamples_ = oct::scanCycleSamples(scan);
+    volumeSampleCount_ = oct::volumeSampleCount(scan);
     depthBins_ = config_.spectralSamples / 2;
     processingDims_ = FrameDimensions{config_.spectralSamples, config_.activeLines};
     acquisitionDims_ = FrameDimensions{config_.spectralSamples, scanCycleSamples_};
@@ -133,6 +136,7 @@ void OctSession::run() {
     scan.xMinVolts = config_.xMinVolts;
     scan.xMaxVolts = config_.xMaxVolts;
     scan.yAmplitudeVolts = config_.yAmplitudeVolts;
+    scan.bScansPerVolume = config_.bScansPerVolume;
 
     // --- One-time initialization ------------------------------------------
     const std::vector<double> phase = readCalibrationCsv(config_.calibrationPath.c_str(), config_.spectralSamples);
@@ -158,8 +162,13 @@ void OctSession::run() {
 
     // Declaration order is the shutdown order: source is destroyed before
     // scanController, so BitFlow always stops before the MCC is torn down.
-    MccScanController scanController(scanCycleSamples_, xWaveform, yWaveform);
+    // The MCC repeats one whole volume.
+    MccScanController scanController(volumeSampleCount_, xWaveform, yWaveform);
     BitFlowFrameSource source(0, acquisitionDims_);
+
+    log(OctLogLevel::Info, "scan: " + std::to_string(config_.bScansPerVolume) +
+        " B-scan(s) per volume, " + std::to_string(scanCycleSamples_) +
+        " samples per B-scan, " + std::to_string(volumeSampleCount_) + " per volume");
 
     log(OctLogLevel::Info, "dma buffers: " + std::to_string(source.bufferCount()));
     log(OctLogLevel::Info, "frame bytes: " + std::to_string(source.frameBytes()));

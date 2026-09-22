@@ -26,8 +26,11 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
     scan.xMinVolts = config.xMinVolts;
     scan.xMaxVolts = config.xMaxVolts;
     scan.yAmplitudeVolts = config.yAmplitudeVolts;
+    scan.bScansPerVolume = config.bScansPerVolume;
 
+    // Rejects bScansPerVolume == 0
     const std::size_t cycleSamples = scanCycleSamples(scan);
+    (void)volumeSampleCount(scan);
 
     const FrameDimensions acquisitionDims{config.spectralSamples, cycleSamples};
     validateBitFlowDimensions(acquisitionDims);

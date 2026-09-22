@@ -26,6 +26,9 @@ struct OctSessionConfig {
     double xMaxVolts = 1.5;
     double yAmplitudeVolts = 1.0;
     std::size_t flybackSamples = 150;
+
+    // B-scans in one volume
+    std::size_t bScansPerVolume = 1;
 };
 
 void validateOctSessionConfig(const OctSessionConfig& config);
@@ -86,9 +89,6 @@ public:
     using StatsCallback = std::function<void(const OctSessionStats&)>;
     using LogCallback = std::function<void(OctLogLevel, const std::string&)>;
 
-    // A finished preview, owning its pixels. The frontend may keep it for as
-    // long as it likes: it shares nothing with CUDA, pinned memory, or this
-    // session.
     using PreviewFramePtr = std::shared_ptr<const OctPreviewFrame>;
     using PreviewCallback = std::function<void(PreviewFramePtr)>;
 
@@ -97,6 +97,7 @@ private:
 
     // Derived once at construction so frontends can report geometry before any hardware exists.
     std::size_t scanCycleSamples_;
+    std::size_t volumeSampleCount_;
     std::size_t depthBins_;
     FrameDimensions processingDims_;
     FrameDimensions acquisitionDims_;
@@ -139,7 +140,10 @@ public:
     void setPreviewCallback(PreviewCallback callback) { previewCallback_ = std::move(callback); }
 
     const OctSessionConfig& config() const noexcept { return config_; }
+    // One B-scan, and therefore one camera frame.
     std::size_t scanCycleSamples() const noexcept { return scanCycleSamples_; }
+    // Samples for whole volume, the length of the AO waveform the MCC repeats.
+    std::size_t volumeSampleCount() const noexcept { return volumeSampleCount_; }
     std::size_t depthBins() const noexcept { return depthBins_; }
     FrameDimensions processingDimensions() const noexcept { return processingDims_; }
     FrameDimensions acquisitionDimensions() const noexcept { return acquisitionDims_; }
