@@ -312,6 +312,69 @@ void testCudaIgnoresFlybackTail() {
     }
 }
 
+// --- Two-pass mean-spectrum geometry ------------------------------------
+//
+// The first pass tiles spectral positions across threads and splits A-lines
+// into 128-line chunks, so these cover every way those two divisions can come
+// out uneven. All compare against the same CPU reference.
+
+// Also checks the mean itself, not just the subtracted frame, because the
+// summation order changed.
+void checkGeometry(std::size_t spectralSamples, std::size_t aLines, const char* what) {
+    const oct::FrameDimensions dims{spectralSamples, aLines};
+
+    std::vector<std::uint16_t> raw(spectralSamples * aLines, 0);
+    for (std::size_t a = 0; a < aLines; a++) {
+        for (std::size_t k = 0; k < spectralSamples; k++) {
+            // Varies along both axes so a transposed or truncated read shows up.
+            raw[a * spectralSamples + k] =
+                static_cast<std::uint16_t>((a * 7 + k * 13 + 11) % 1024);
+        }
+    }
+
+    oct_test::CudaRawTestFrame frame(dims, raw);
+    oct::DeviceFrameBuffer output(dims);
+    oct::CudaMeanSpectrumSubtractor subtractor(dims);
+    subtractor.subtract(frame.view(), output);
+
+    std::vector<float> mean(spectralSamples, 0.0f);
+    subtractor.downloadMeanSpectrum(mean.data(), mean.size());
+    const std::vector<float> expectedMean = referenceMeanSpectrum(raw, spectralSamples, aLines);
+    for (std::size_t k = 0; k < spectralSamples; k++) {
+        checkClose(mean[k], expectedMean[k], 1e-3, what, k, __LINE__);
+    }
+
+    std::vector<float> subtracted(raw.size(), 0.0f);
+    output.download(subtracted.data(), subtracted.size());
+    const std::vector<float> expected = referenceSubtract(raw, spectralSamples, aLines);
+    for (std::size_t i = 0; i < expected.size(); i++) {
+        checkClose(subtracted[i], expected[i], 1e-3, what, i, __LINE__);
+    }
+}
+
+void testCudaSpectralNotDivisibleByBlock() {
+    // 300 is not a multiple of the 256-thread block, so the last spectral
+    // tile is partly out of range and must be guarded.
+    checkGeometry(300, 64, "spectral300");
+    checkGeometry(1, 8, "spectral1");
+    checkGeometry(257, 8, "spectral257");
+}
+
+void testCudaChunkBoundaries() {
+    // A-lines against the 128-line chunk size.
+    checkGeometry(64, 1, "aLines1");        // far smaller than one chunk
+    checkGeometry(64, 127, "aLines127");    // just under one chunk
+    checkGeometry(64, 128, "aLines128");    // exactly one chunk
+    checkGeometry(64, 129, "aLines129");    // one chunk plus a remainder of 1
+    checkGeometry(64, 256, "aLines256");    // exactly two chunks
+    checkGeometry(64, 300, "aLines300");    // multiple chunks, uneven last one
+}
+
+// The real geometry: 8 spectral tiles x 8 A-line chunks.
+void testCudaProductionGeometry() {
+    checkGeometry(2048, 1024, "production");
+}
+
 void testCudaDimensionMismatch() {
     const oct::FrameDimensions dims{4, 2};
     oct::CudaMeanSpectrumSubtractor subtractor(dims);
@@ -356,6 +419,9 @@ int main() {
     testCudaSingleALine();
     testCudaAwkwardALineCount();
     testCudaIgnoresFlybackTail();
+    testCudaSpectralNotDivisibleByBlock();
+    testCudaChunkBoundaries();
+    testCudaProductionGeometry();
     testCudaDimensionMismatch();
 
     if (g_failures != 0) {

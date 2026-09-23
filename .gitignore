@@ -54,6 +54,9 @@ coverage/
 .coverage
 htmlcov/
 
+# Tests
+tests/
+
 # Dependency directories
 node_modules/
 

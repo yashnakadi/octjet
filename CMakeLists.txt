@@ -328,6 +328,12 @@ add_executable(oct_frame_test tests/test_frame_loading.cpp)
 target_link_libraries(oct_frame_test PRIVATE oct_core oct_warnings)
 add_test(NAME frame_loading COMMAND oct_frame_test)
 
+# A/B benchmark for the mean-spectrum memory access pattern. Not a CTest
+# test: it reports timings rather than passing or failing, and it carries its
+# own copy of the previous kernel so the engine keeps only the current one.
+add_executable(oct_mean_spectrum_bench tests/bench_mean_spectrum.cu)
+target_link_libraries(oct_mean_spectrum_bench PRIVATE CUDA::cudart oct_warnings)
+
 add_executable(oct_background_test tests/test_background_subtraction.cpp)
 target_link_libraries(oct_background_test PRIVATE oct_core oct_warnings)
 target_include_directories(oct_background_test PRIVATE ${OCT_TEST_INCLUDE_DIR})

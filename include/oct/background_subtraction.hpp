@@ -32,8 +32,12 @@ class CudaMeanSpectrumSubtractor {
 private:
     FrameDimensions dims_;
     std::size_t sampleCount_;
+    // A-line chunks the first mean-spectrum pass splits the frame into.
+    std::size_t chunkCount_;
     // One float per spectral sample; reused for every frame.
     cuda_helpers::DeviceBuffer dMeanSpectrum_;
+    // chunkCount_ * spectralSamples partial sums, reused for every frame.
+    cuda_helpers::DeviceBuffer dPartialSums_;
 
 public:
     explicit CudaMeanSpectrumSubtractor(FrameDimensions dims);
