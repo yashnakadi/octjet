@@ -114,6 +114,7 @@ add_library(oct_core STATIC
   src/processing/k_linearization_cuda.cu
   src/processing/spectral_window_cuda.cu
   src/processing/real_to_complex_cuda.cu
+  src/processing/spectral_preprocessing_cuda.cu
   src/processing/batched_fft_cuda.cu
   src/processing/device_image_buffer_cuda.cu
   src/processing/image_formation_cuda.cu
@@ -331,13 +332,22 @@ add_test(NAME frame_loading COMMAND oct_frame_test)
 # A/B benchmark for the mean-spectrum memory access pattern. Not a CTest
 # test: it reports timings rather than passing or failing, and it carries its
 # own copy of the previous kernel so the engine keeps only the current one.
-add_executable(oct_mean_spectrum_bench tests/bench_mean_spectrum.cu)
-target_link_libraries(oct_mean_spectrum_bench PRIVATE CUDA::cudart oct_warnings)
+# add_executable(oct_mean_spectrum_bench tests/bench_mean_spectrum.cu)
+# target_link_libraries(oct_mean_spectrum_bench PRIVATE CUDA::cudart oct_warnings)
 
 add_executable(oct_background_test tests/test_background_subtraction.cpp)
 target_link_libraries(oct_background_test PRIVATE oct_core oct_warnings)
 target_include_directories(oct_background_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
 add_test(NAME background_subtraction COMMAND oct_background_test)
+
+# add_executable(oct_spectral_preprocessing_test tests/test_spectral_preprocessing.cpp)
+# target_link_libraries(oct_spectral_preprocessing_test PRIVATE oct_core oct_warnings)
+# add_test(NAME spectral_preprocessing COMMAND oct_spectral_preprocessing_test)
+
+# A/B benchmark for the fused preprocessing stage against the three standalone
+# stages it replaces. Not a CTest test: it reports timings.
+# add_executable(oct_preprocessing_bench tests/bench_spectral_preprocessing.cpp)
+# target_link_libraries(oct_preprocessing_bench PRIVATE oct_core oct_warnings)
 
 add_executable(oct_window_test tests/test_spectral_window.cpp)
 target_link_libraries(oct_window_test PRIVATE oct_core oct_warnings)

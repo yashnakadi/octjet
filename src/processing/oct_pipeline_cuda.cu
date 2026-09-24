@@ -21,13 +21,10 @@ CudaOctPipeline::CudaOctPipeline(FrameDimensions dims, const InterpolationMap& i
     depthBins_(0),
     imageSampleCount_(0),
     backgroundSubtractor_(dims),
-    kLinearizer_(dims, interpolationMap),
-    spectralWindower_(dims, window),
-    realToComplex_(dims, dispersion),
+    spectralPreprocessor_(dims, interpolationMap, window, dispersion),
     fft_(dims),
     imageFormer_(dims, magnitudeEpsilon),
     realBufferA_(dims),
-    realBufferB_(dims),
     complexBuffer_(dims),
     imageBuffer_(dims),
     previewConverter_(dims) {
@@ -52,9 +49,7 @@ void CudaOctPipeline::processToDevice(const CudaRawFrameView& frame, bool genera
 
     try {
         backgroundSubtractor_.subtract(frame, realBufferA_);
-        kLinearizer_.linearize(realBufferA_, realBufferB_);
-        spectralWindower_.apply(realBufferB_);
-        realToComplex_.convert(realBufferB_, complexBuffer_);
+        spectralPreprocessor_.process(realBufferA_, complexBuffer_);
         fft_.execute(complexBuffer_);
         imageFormer_.formImage(complexBuffer_, imageBuffer_);
 

@@ -12,6 +12,7 @@
 #include "oct/processing_error.hpp"
 #include "oct/raw_frame.hpp"
 #include "oct/real_to_complex.hpp"
+#include "oct/spectral_preprocessing.hpp"
 #include "oct/spectral_window.hpp"
 #include "oct/cuda_helpers.hpp"
 
@@ -24,15 +25,12 @@ namespace oct {
 // Processing order:
 //   raw uint16 frame
 //     -> mean-spectrum (DC) subtraction writes real buffer A
-//     -> k-linearization               reads A, writes real buffer B
-//     -> spectral windowing            modifies B in place
-//     -> real-to-complex + dispersion  reads B, writes the complex buffer
-//     -> batched in-place C2C FFT      transforms the complex buffer
-//     -> magnitude + half-depth + log  reads the complex buffer, writes image
+//     -> fused spectral preprocessing   reads A, writes the complex buffer: k-linearization, 
+//                                       spectral window, dispersion/real-to-complex
+//     -> batched in-place C2C FFT       transforms the complex buffer
+//     -> magnitude + half-depth + log   reads the complex buffer, writes image
 //
-// The pipeline directly owns every long-lived object: the six
-// processing stages and all four device buffers. Everything is created once
-// during construction:
+// Everything is created once during construction:
 //   - all GPU buffers are allocated once
 //   - the cuFFT plan is created once, inside CudaBatchedComplexFft
 //   - the spectral window, interpolation map, and dispersion correction are
@@ -51,15 +49,12 @@ private:
     std::size_t imageSampleCount_;
 
     CudaMeanSpectrumSubtractor backgroundSubtractor_;
-    CudaKLinearizer kLinearizer_;
-    CudaSpectralWindower spectralWindower_;
-    CudaRealToComplexConverter realToComplex_;
+    CudaSpectralPreprocessor spectralPreprocessor_;
     CudaBatchedComplexFft fft_;
     CudaImageFormer imageFormer_;
 
     // Reusable device buffers, allocated once.
     DeviceFrameBuffer realBufferA_;
-    DeviceFrameBuffer realBufferB_;
     DeviceComplexFrameBuffer complexBuffer_;
     DeviceImageBuffer imageBuffer_;
     CudaPreviewConverter previewConverter_;
