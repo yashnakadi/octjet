@@ -15,6 +15,27 @@ namespace {
 
 } // namespace
 
+namespace {
+
+void recordEvent(const cuda_helpers::CudaEvent& event, const char* what) {
+    const cudaError_t errorCode = cudaEventRecord(event.get());
+    if (errorCode != cudaSuccess) {
+        cuda_helpers::throwCuda(kContext, what, errorCode);
+    }
+}
+
+double elapsedMs(const cuda_helpers::CudaEvent& from, const cuda_helpers::CudaEvent& to, const char* what) {
+    float milliseconds = 0.0f;
+    const cudaError_t errorCode = cudaEventElapsedTime(&milliseconds, from.get(), to.get());
+    if (errorCode != cudaSuccess) {
+        cuda_helpers::throwCuda(kContext, what, errorCode);
+    }
+
+    return static_cast<double>(milliseconds);
+}
+
+} // namespace
+
 CudaOctPipeline::CudaOctPipeline(FrameDimensions dims, const InterpolationMap& interpolationMap,
     const SpectralWindow& window, DispersionCoefficients dispersion, float magnitudeEpsilon)
     : dims_(dims),
@@ -22,6 +43,12 @@ CudaOctPipeline::CudaOctPipeline(FrameDimensions dims, const InterpolationMap& i
     imageSampleCount_(0),
     backgroundSubtractor_(dims),
     spectralPreprocessor_(dims, interpolationMap, window, dispersion),
+    frameStartEvent_(kContext),
+    afterBackgroundEvent_(kContext),
+    afterPreprocessingEvent_(kContext),
+    afterFftEvent_(kContext),
+    afterImageEvent_(kContext),
+    afterPreviewEvent_(kContext),
     fft_(dims),
     imageFormer_(dims, magnitudeEpsilon),
     realBufferA_(dims),
@@ -48,13 +75,23 @@ void CudaOctPipeline::processToDevice(const CudaRawFrameView& frame, bool genera
     }
 
     try {
+        recordEvent(frameStartEvent_, "record frame start");
+
         backgroundSubtractor_.subtract(frame, realBufferA_);
+        recordEvent(afterBackgroundEvent_, "record after background subtraction");
+
         spectralPreprocessor_.process(realBufferA_, complexBuffer_);
+        recordEvent(afterPreprocessingEvent_, "record after spectral preprocessing");
+
         fft_.execute(complexBuffer_);
+        recordEvent(afterFftEvent_, "record after FFT");
+
         imageFormer_.formImage(complexBuffer_, imageBuffer_);
+        recordEvent(afterImageEvent_, "record after image formation");
 
         if (generatePreview) {
             previewConverter_.convert(imageBuffer_);
+            recordEvent(afterPreviewEvent_, "record after preview conversion");
         }
     } catch (...) {
         (void)cudaDeviceSynchronize();
@@ -65,6 +102,21 @@ void CudaOctPipeline::processToDevice(const CudaRawFrameView& frame, bool genera
     if (errorCode != cudaSuccess) {
         cuda_helpers::throwCuda(kContext, "oct-pipeline execution", errorCode);
     }
+
+    // Only when the frame is completed successfully it is safe to read the intervals.
+    OctPipelineTiming timing;
+    timing.backgroundMs = elapsedMs(frameStartEvent_, afterBackgroundEvent_, "background subtraction");
+    timing.spectralPreprocessingMs = elapsedMs(afterBackgroundEvent_, afterPreprocessingEvent_, "spectral preprocessing");
+    timing.fftMs = elapsedMs(afterPreprocessingEvent_, afterFftEvent_, "FFT");
+    timing.imageFormationMs = elapsedMs(afterFftEvent_, afterImageEvent_, "image formation");
+
+    if (generatePreview) {
+        timing.previewGenerated = true;
+        timing.previewConversionMs =
+            elapsedMs(afterImageEvent_, afterPreviewEvent_, "preview conversion");
+    }
+
+    lastTiming_ = timing;
 }
 
 void CudaOctPipeline::warmUp() {

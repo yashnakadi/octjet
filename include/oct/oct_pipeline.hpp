@@ -42,6 +42,30 @@ namespace oct {
 // Output layout: image[aLine * depthBins + depth] with
 // depthBins = spectralSamples / 2. The values are logarithmic dB floats, not
 // display-ready pixels.
+// GPU execution time of one processed frame, measured with CUDA events.
+//
+// These are device times for the stages themselves. They are deliberately not
+// comparable to the session's CPU-observed processing time, which also
+// includes launch and API overhead and the end-of-frame synchronization.
+//
+// The preview conversion is kept separate because it only runs on selected
+// frames, and the preview device-to-host download is not included here: that
+// is measured by the session, outside the pipeline.
+struct OctPipelineTiming {
+    double backgroundMs = 0.0;
+    double spectralPreprocessingMs = 0.0;
+    double fftMs = 0.0;
+    double imageFormationMs = 0.0;
+
+    bool previewGenerated = false;
+    double previewConversionMs = 0.0;
+
+    // The four always-run stages, excluding preview conversion.
+    double pipelineMs() const noexcept {
+        return backgroundMs + spectralPreprocessingMs + fftMs + imageFormationMs;
+    }
+};
+
 class CudaOctPipeline {
 private:
     FrameDimensions dims_;
@@ -50,6 +74,17 @@ private:
 
     CudaMeanSpectrumSubtractor backgroundSubtractor_;
     CudaSpectralPreprocessor spectralPreprocessor_;
+
+    // Created once and re-recorded every frame, never per-frame allocated.
+    cuda_helpers::CudaEvent frameStartEvent_;
+    cuda_helpers::CudaEvent afterBackgroundEvent_;
+    cuda_helpers::CudaEvent afterPreprocessingEvent_;
+    cuda_helpers::CudaEvent afterFftEvent_;
+    cuda_helpers::CudaEvent afterImageEvent_;
+    cuda_helpers::CudaEvent afterPreviewEvent_;
+
+    // Published only after the frame's synchronization has succeeded.
+    OctPipelineTiming lastTiming_;
     CudaBatchedComplexFft fft_;
     CudaImageFormer imageFormer_;
 
@@ -83,6 +118,9 @@ public:
     // The frame dimensions must match the ones given at construction.
     // Everything stays on the GPU: this never transfers to the host.
     void processToDevice(const CudaRawFrameView& frame, bool generatePreview = false);
+
+    // GPU stage times for the most recent successful processToDevice().
+    const OctPipelineTiming& lastTiming() const noexcept { return lastTiming_; }
 
     // Runs processToDevice() k times on a zero-filled frame
     void warmUp();

@@ -49,5 +49,26 @@ public:
     void* get() const noexcept { return ptr_; }
 };
 
+// RAII timing event, created once and re-recorded every frame.
+class CudaEvent {
+private:
+    cudaEvent_t event_ = nullptr;
+
+public:
+    explicit CudaEvent(const char* context) {
+        const cudaError_t errorCode = cudaEventCreate(&event_);
+        if (errorCode != cudaSuccess) {
+            throw ProcessingError(std::string(context) + " failed at cudaEventCreate: " +
+                cudaGetErrorString(errorCode));
+        }
+    }
+
+    ~CudaEvent() { cudaEventDestroy(event_); }
+    CudaEvent(const CudaEvent&) = delete;
+    CudaEvent& operator=(const CudaEvent&) = delete;
+
+    cudaEvent_t get() const noexcept { return event_; }
+};
+
 } // namespace cuda_helpers
 } // namespace oct

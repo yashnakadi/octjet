@@ -58,6 +58,13 @@ struct OctSessionStats {
     double processingP95Ms = 0.0;
     double processingP99Ms = 0.0;
 
+    double backgroundMeanMs = 0.0;
+    double spectralPreprocessingMeanMs = 0.0;
+    double fftMeanMs = 0.0;
+    double imageFormationMeanMs = 0.0;
+    // The four stages above, excluding preview conversion.
+    double gpuPipelineMeanMs = 0.0;
+
     // A preview is "generated" once its GPU conversion, its single device-to-host transfer, and its copy
     // into an owned frame have all completed.
     std::uint64_t previewsGenerated = 0;
@@ -70,6 +77,9 @@ struct OctSessionStats {
     // Accounts for building the owned frame: allocation, vector sizing, and the one host-to-host copy.
     double previewHostFrameMeanMs = 0.0;
     double previewHostFrameMaxMs = 0.0;
+
+    // GPU preview conversion, averaged over the previews actually generated rather than over every processed frame.
+    double previewConversionMeanMs = 0.0;
 
     // Only populated while the scan is running.
     bool mccStatusValid = false;
@@ -122,6 +132,17 @@ private:
     double intervalHostFrameSumMs_;
     double intervalHostFrameMaxMs_;
 
+    double intervalBackgroundSumMs_;
+    double intervalPreprocessingSumMs_;
+    double intervalFftSumMs_;
+    double intervalImageFormationSumMs_;
+    std::uint64_t intervalTimedFrames_;
+    
+    // Preview conversion has its own count.
+    double intervalPreviewConversionSumMs_;
+    std::uint64_t intervalTimedPreviews_;
+
+    void resetStageTiming();
     void setState(OctSessionState state);
     void log(OctLogLevel level, const std::string& message);
 

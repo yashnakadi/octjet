@@ -161,6 +161,44 @@ void testVolumeConfiguration() {
     CHECK_THROWS(oct::validateOctSessionConfig(huge), "volume sample count overflows");
 }
 
+// Stage-timing fields must start at a safe zero and never be published as a
+// divide-by-zero before any frame has been processed.
+void testStageTimingDefaults() {
+    const oct::OctSessionStats stats;
+
+    CHECK(stats.backgroundMeanMs == 0.0);
+    CHECK(stats.spectralPreprocessingMeanMs == 0.0);
+    CHECK(stats.fftMeanMs == 0.0);
+    CHECK(stats.imageFormationMeanMs == 0.0);
+    CHECK(stats.gpuPipelineMeanMs == 0.0);
+    CHECK(stats.previewConversionMeanMs == 0.0);
+
+    // The pre-existing CPU statistics are unchanged.
+    CHECK(stats.processingMeanMs == 0.0);
+    CHECK(stats.processingMaxMs == 0.0);
+    CHECK(stats.processingP95Ms == 0.0);
+    CHECK(stats.processingP99Ms == 0.0);
+    CHECK(stats.processedFrames == 0);
+    CHECK(stats.droppedFrames == 0);
+
+    // Every field survives a copy, which is how stats reach the Qt thread.
+    oct::OctSessionStats filled;
+    filled.backgroundMeanMs = 0.35;
+    filled.spectralPreprocessingMeanMs = 0.18;
+    filled.fftMeanMs = 0.61;
+    filled.imageFormationMeanMs = 0.33;
+    filled.gpuPipelineMeanMs = 1.47;
+    filled.previewConversionMeanMs = 0.09;
+
+    const oct::OctSessionStats copy = filled;
+    CHECK(copy.backgroundMeanMs == 0.35);
+    CHECK(copy.spectralPreprocessingMeanMs == 0.18);
+    CHECK(copy.fftMeanMs == 0.61);
+    CHECK(copy.imageFormationMeanMs == 0.33);
+    CHECK(copy.gpuPipelineMeanMs == 1.47);
+    CHECK(copy.previewConversionMeanMs == 0.09);
+}
+
 void testPercentiles() {
     // 1..1000 ascending: nearest rank puts p95 at 950 and p99 at 990.
     std::vector<double> samples;
@@ -204,6 +242,7 @@ int main() {
     testScanGeometryEnforced();
     testAcquisitionGeometryEnforced();
     testVolumeConfiguration();
+    testStageTimingDefaults();
     testPercentiles();
 
     if (g_failures != 0) {

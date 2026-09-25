@@ -466,6 +466,65 @@ void testPreviewStage() {
 
 // warmUp() must run the real path without throwing, leave the pipeline's
 // geometry untouched, and not change what a subsequent live frame produces.
+// The timing struct on its own: safe defaults and a total that excludes
+// preview conversion.
+void testPipelineTimingStruct() {
+    const oct::OctPipelineTiming empty;
+    CHECK(empty.backgroundMs == 0.0);
+    CHECK(empty.spectralPreprocessingMs == 0.0);
+    CHECK(empty.fftMs == 0.0);
+    CHECK(empty.imageFormationMs == 0.0);
+    CHECK(empty.previewGenerated == false);
+    CHECK(empty.previewConversionMs == 0.0);
+    CHECK(empty.pipelineMs() == 0.0);
+
+    oct::OctPipelineTiming timing;
+    timing.backgroundMs = 0.25;
+    timing.spectralPreprocessingMs = 0.50;
+    timing.fftMs = 1.00;
+    timing.imageFormationMs = 0.25;
+    timing.previewGenerated = true;
+    timing.previewConversionMs = 8.0;   // deliberately large
+
+    // Preview conversion must not be counted in the four-stage total.
+    CHECK(timing.pipelineMs() == 2.0);
+}
+
+// A processed frame must publish non-negative stage times, and preview
+// conversion only when a preview was actually requested.
+void testStageTimingIsPopulated() {
+    oct::CudaOctPipeline pipeline(testDimensions(), testMap(),
+                                  oct::SpectralWindow::hann(kSpectralSamples),
+                                  oct::DispersionCoefficients::none());
+    const oct::RawFrame frame(testDimensions(),
+                              std::vector<std::uint16_t>(kSpectralSamples * kALines, 100));
+    oct_test::CudaRawTestFrame stagedFrame(frame);
+
+    pipeline.processToDevice(stagedFrame.view(), false);
+    const oct::OctPipelineTiming withoutPreview = pipeline.lastTiming();
+
+    // No exact millisecond expectations: timing varies by hardware.
+    CHECK(withoutPreview.backgroundMs >= 0.0);
+    CHECK(withoutPreview.spectralPreprocessingMs >= 0.0);
+    CHECK(withoutPreview.fftMs >= 0.0);
+    CHECK(withoutPreview.imageFormationMs >= 0.0);
+    CHECK(withoutPreview.pipelineMs() >= 0.0);
+
+    // No preview was asked for, so none is reported.
+    CHECK(withoutPreview.previewGenerated == false);
+    CHECK(withoutPreview.previewConversionMs == 0.0);
+
+    pipeline.processToDevice(stagedFrame.view(), true);
+    const oct::OctPipelineTiming withPreview = pipeline.lastTiming();
+
+    CHECK(withPreview.backgroundMs >= 0.0);
+    CHECK(withPreview.spectralPreprocessingMs >= 0.0);
+    CHECK(withPreview.fftMs >= 0.0);
+    CHECK(withPreview.imageFormationMs >= 0.0);
+    CHECK(withPreview.previewGenerated == true);
+    CHECK(withPreview.previewConversionMs >= 0.0);
+}
+
 void testWarmUp() {
     oct::CudaOctPipeline warmed(testDimensions(), testMap(),
                                 oct::SpectralWindow::hann(kSpectralSamples),
@@ -509,6 +568,8 @@ void testWarmUp() {
 
 int main() {
     testConstructionValidation();
+    // Needs no device: plain struct arithmetic.
+    testPipelineTimingStruct();
 
     if (!cudaDeviceUsable()) {
         std::printf("note: no usable CUDA device, GPU tests skipped "
@@ -528,6 +589,7 @@ int main() {
     testZeroDispersionRegression();
     testProcessToDeviceMatchesProcess();
     testPreviewStage();
+    testStageTimingIsPopulated();
     testWarmUp();
 
     if (g_failures != 0) {

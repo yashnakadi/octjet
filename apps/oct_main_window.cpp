@@ -380,17 +380,31 @@ void OctMainWindow::onPreviewReady() {
 }
 
 void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
+    // "total mean" is the CPU-observed processToDevice() duration; "GPU mean"
+    // is the CUDA-event sum of the four stages. The difference is launch and
+    // API overhead plus the end-of-frame synchronization, so they are not
+    // expected to match.
     processingLabel_->setText(QStringLiteral(
         "Processing:\n"
         "  frames: %1\n"
         "  missed: %2\n"
-        "  mean: %3 ms\n"
-        "  max:  %4 ms\n"
-        "  p95:  %5 ms\n"
-        "  p99:  %6 ms")
+        "  total mean: %3 ms\n"
+        "  GPU mean: %4 ms\n"
+        "  background: %5 ms\n"
+        "  preprocessing: %6 ms\n"
+        "  FFT: %7 ms\n"
+        "  image formation: %8 ms\n"
+        "  max:  %9 ms\n"
+        "  p95:  %10 ms\n"
+        "  p99:  %11 ms")
         .arg(stats.processedFrames)
         .arg(stats.droppedFrames)
         .arg(stats.processingMeanMs, 0, 'f', 2)
+        .arg(stats.gpuPipelineMeanMs, 0, 'f', 3)
+        .arg(stats.backgroundMeanMs, 0, 'f', 3)
+        .arg(stats.spectralPreprocessingMeanMs, 0, 'f', 3)
+        .arg(stats.fftMeanMs, 0, 'f', 3)
+        .arg(stats.imageFormationMeanMs, 0, 'f', 3)
         .arg(stats.processingMaxMs, 0, 'f', 2)
         .arg(stats.processingP95Ms, 0, 'f', 2)
         .arg(stats.processingP99Ms, 0, 'f', 2));
@@ -402,13 +416,15 @@ void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
         "  generated: %1\n"
         "  displayed: %2\n"
         "  replaced: %3\n"
-        "  D2H mean: %4 ms\n"
-        "  D2H max:  %5 ms\n"
-        "  host frame mean: %6 ms\n"
-        "  host frame max:  %7 ms")
+        "  conversion mean: %4 ms\n"
+        "  D2H mean: %5 ms\n"
+        "  D2H max:  %6 ms\n"
+        "  host frame mean: %7 ms\n"
+        "  host frame max:  %8 ms")
         .arg(stats.previewsGenerated)
         .arg(previewsDisplayed_)
         .arg(previewsReplaced_)
+        .arg(stats.previewConversionMeanMs, 0, 'f', 3)
         .arg(stats.previewDownloadMeanMs, 0, 'f', 2)
         .arg(stats.previewDownloadMaxMs, 0, 'f', 2)
         .arg(stats.previewHostFrameMeanMs, 0, 'f', 3)

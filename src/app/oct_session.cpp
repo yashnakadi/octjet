@@ -92,7 +92,14 @@ OctSession::OctSession(const OctSessionConfig& config)
     intervalPreviewSumMs_(0.0),
     intervalPreviewMaxMs_(0.0),
     intervalHostFrameSumMs_(0.0),
-    intervalHostFrameMaxMs_(0.0) {
+    intervalHostFrameMaxMs_(0.0),
+    intervalBackgroundSumMs_(0.0),
+    intervalPreprocessingSumMs_(0.0),
+    intervalFftSumMs_(0.0),
+    intervalImageFormationSumMs_(0.0),
+    intervalTimedFrames_(0),
+    intervalPreviewConversionSumMs_(0.0),
+    intervalTimedPreviews_(0) {
     // Rejects an unusable configuration before anything else exists.
     validateOctSessionConfig(config_);
 
@@ -114,6 +121,16 @@ OctSession::OctSession(const OctSessionConfig& config)
 }
 
 OctSession::~OctSession() = default;
+
+void OctSession::resetStageTiming() {
+    intervalBackgroundSumMs_ = 0.0;
+    intervalPreprocessingSumMs_ = 0.0;
+    intervalFftSumMs_ = 0.0;
+    intervalImageFormationSumMs_ = 0.0;
+    intervalTimedFrames_ = 0;
+    intervalPreviewConversionSumMs_ = 0.0;
+    intervalTimedPreviews_ = 0;
+}
 
 void OctSession::setState(OctSessionState state) {
     if (stateCallback_) {
@@ -233,6 +250,22 @@ void OctSession::run() {
         stats.processingP95Ms = percentileMs(processingSamples_, 0.95);
         stats.processingP99Ms = percentileMs(processingSamples_, 0.99);
 
+        if (intervalTimedFrames_ > 0) {
+            const double frames = static_cast<double>(intervalTimedFrames_);
+            stats.backgroundMeanMs = intervalBackgroundSumMs_ / frames;
+            stats.spectralPreprocessingMeanMs = intervalPreprocessingSumMs_ / frames;
+            stats.fftMeanMs = intervalFftSumMs_ / frames;
+            stats.imageFormationMeanMs = intervalImageFormationSumMs_ / frames;
+            stats.gpuPipelineMeanMs = stats.backgroundMeanMs + stats.spectralPreprocessingMeanMs +
+                stats.fftMeanMs + stats.imageFormationMeanMs;
+        }
+
+        // Divided by the previews actually generated, never by the frame count.
+        if (intervalTimedPreviews_ > 0) {
+            stats.previewConversionMeanMs =
+                intervalPreviewConversionSumMs_ / static_cast<double>(intervalTimedPreviews_);
+        }
+
         stats.previewsGenerated = previewsGenerated_;
         stats.intervalPreviews = intervalPreviews_;
         if (intervalPreviews_ > 0) {
@@ -260,6 +293,7 @@ void OctSession::run() {
         intervalPreviewMaxMs_ = 0.0;
         intervalHostFrameSumMs_ = 0.0;
         intervalHostFrameMaxMs_ = 0.0;
+        resetStageTiming();
     };
 
     // --- Live loop --------------------------------------------------------
@@ -301,6 +335,20 @@ void OctSession::run() {
         runProcessingSumMs_ += processingMs;
         if (processingMs > runProcessingMaxMs_) {
             runProcessingMaxMs_ = processingMs;
+        }
+
+        // GPU stage times for this frame. Only live acquisition frames reach
+        // here, so warm-up never contaminates these means.
+        const OctPipelineTiming& timing = pipeline.lastTiming();
+        intervalBackgroundSumMs_ += timing.backgroundMs;
+        intervalPreprocessingSumMs_ += timing.spectralPreprocessingMs;
+        intervalFftSumMs_ += timing.fftMs;
+        intervalImageFormationSumMs_ += timing.imageFormationMs;
+        intervalTimedFrames_++;
+
+        if (timing.previewGenerated) {
+            intervalPreviewConversionSumMs_ += timing.previewConversionMs;
+            intervalTimedPreviews_++;
         }
 
         if (generatePreview) {
