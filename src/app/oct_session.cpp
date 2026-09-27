@@ -11,12 +11,18 @@
 #include "oct/mcc_scan_controller.hpp"
 #include "oct/oct_pipeline.hpp"
 #include "oct/oct_preview.hpp"
+#include "oct/raw_capture.hpp"
+#include "oct/raw_capture_writer.hpp"
 #include "oct/scan_waveform.hpp"
 #include "oct/spectral_window.hpp"
+#include "oct/version.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -32,6 +38,11 @@ std::string toString(double value, int decimals = 3) {
     char text[64];
     std::snprintf(text, sizeof(text), "%.*f", decimals, value);
     return std::string(text);
+}
+
+std::string describeBytes(std::size_t bytes) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    return toString(static_cast<double>(bytes) / kGiB, 2) + " GB";
 }
 
 // Stops the hardware:
@@ -83,6 +94,7 @@ OctSession::OctSession(const OctSessionConfig& config)
     processingDims_{0, 0},
     acquisitionDims_{0, 0},
     stopRequested_(false),
+    saveRequested_(false),
     processedFrames_(0),
     droppedFrames_(0),
     runProcessingSumMs_(0.0),
@@ -155,6 +167,20 @@ void OctSession::run() {
     scan.yAmplitudeVolts = config_.yAmplitudeVolts;
     scan.bScansPerVolume = config_.bScansPerVolume;
 
+    // --- Capture memory ---------------------------------------------------
+    const RawCapturePlan capturePlan = capturePlanFor(config_);
+
+    if (capturePlan.samplesPerBScan != processingDims_.sampleCount()) {
+        throw ProcessingError("capture B-scan size does not match the processing dimensions");
+    }
+
+    RawCaptureController capture(capturePlan);
+
+    log(OctLogLevel::Info, "capture configured for " + std::to_string(capturePlan.volumes) +
+        " volume(s) x " + std::to_string(capturePlan.bScansPerVolume) + " B-scan(s) = " +
+        std::to_string(capturePlan.targetFrames) + " B-scans; reserved " +
+        describeBytes(capturePlan.totalCaptureBytes));
+
     // --- One-time initialization ------------------------------------------
     const std::vector<double> phase = readCalibrationCsv(config_.calibrationPath.c_str(), config_.spectralSamples);
     const InterpolationMap interpolationMap = buildInterpolationMap(phase);
@@ -207,7 +233,7 @@ void OctSession::run() {
     // the Axion line-clock gate so the next frame's first LVAL clocks MCC AO
     // sample 0. It is dropped before frame-ID bookkeeping begins, so its ID
     // becomes the baseline for gap detection rather than being reported as a
-    // gap.
+    // gap. It is also dropped before the capture controller sees anything.
     std::uint32_t lastFrameId = 0;
     bool haveLastFrameId = false;
     {
@@ -297,13 +323,19 @@ void OctSession::run() {
     };
 
     // --- Live loop --------------------------------------------------------
+    bool captureAborted = false;
+    std::string captureAbortReason;
+    std::uint32_t captureFirstFrameId = 0;
+    bool captureFirstFrameIdValid = false;
+
     while (!stopRequested_.load()) {
         const AcquiredFrame acquired = source.nextFrame();
 
+        std::uint32_t missed = 0;
         if (haveLastFrameId) {
             const std::uint32_t gap = frameIdGap(lastFrameId, acquired.frameId);
             if (gap != 1) {
-                const std::uint32_t missed = (gap == 0) ? 0 : gap - 1;
+                missed = (gap == 0) ? 0 : gap - 1;
                 droppedFrames_ += missed;
                 log(OctLogLevel::Warning, "expected frame " + std::to_string(lastFrameId + 1) +
                     ", received frame " + std::to_string(acquired.frameId));
@@ -313,8 +345,38 @@ void OctSession::run() {
         lastFrameId = acquired.frameId;
         haveLastFrameId = true;
 
+        // A gap while capturing is not allowed.
+        if (missed != 0 && capture.isCapturing()) {
+            captureAborted = true;
+            captureAbortReason = "missed " + std::to_string(missed) + " frame(s) after " +
+                std::to_string(capture.capturedFrames()) + " of " +
+                std::to_string(capturePlan.targetFrames) + " B-scans";
+            break;
+        }
+
+        if (missed != 0) {
+            capture.skipMissedFrames(static_cast<std::size_t>(missed));
+        }
+
+        if (saveRequested_.load() && capture.arm()) {
+            log(OctLogLevel::Info, "capture armed, waiting for the next complete volume");
+        }
+
         // Decided before processing
         const bool generatePreview = ((processedFrames_ + 1) % kPreviewEveryNthFrame) == 0;
+
+        // --- Raw capture copy ---------------------------------------------
+        std::uint16_t* const captureDestination = capture.destinationForCurrentFrame();
+        if (captureDestination != nullptr) {
+            if (!captureFirstFrameIdValid) {
+                captureFirstFrameIdValid = true;
+                captureFirstFrameId = acquired.frameId;
+                log(OctLogLevel::Info, "capturing " + std::to_string(capturePlan.volumes) +
+                    " volume(s) (" + std::to_string(capturePlan.targetFrames) + " B-scans)");
+            }
+
+            std::memcpy(captureDestination, acquired.frame.data(), capturePlan.bytesPerBScan);
+        }
 
         const auto startTime = std::chrono::steady_clock::now();
 
@@ -389,6 +451,13 @@ void OctSession::run() {
         if ((processedFrames_ % kDiagnosticsEveryNthFrame) == 0) {
             reportDiagnostics(true);
         }
+
+        capture.completeCurrentFrame();
+
+        if (capture.isComplete()) {
+            log(OctLogLevel::Info, "capture complete, stopping acquisition");
+            break;
+        }
     }
 
     // --- Shutdown ---------------------------------------------------------
@@ -402,6 +471,67 @@ void OctSession::run() {
     // Whatever accumulated since the last full interval. The MCC block is
     // omitted because the scan has already been stopped.
     reportDiagnostics(false);
+
+    // --- Capture outcome --------------------------------------------------
+    if (captureAborted) {
+        log(OctLogLevel::Warning, "capture aborted after " + std::to_string(capture.capturedFrames()) +
+            " / " + std::to_string(capturePlan.targetFrames) + " B-scans (" + captureAbortReason +
+            "). No data was saved.");
+        
+        capture.release();
+    } else if (capture.isComplete()) {
+        setState(OctSessionState::Writing);
+        log(OctLogLevel::Info, "writing raw dataset");
+
+        // Releases the capture buffer however the write ends.
+        struct CaptureRelease {
+            RawCaptureController& capture;
+            ~CaptureRelease() { capture.release(); }
+        } captureRelease{capture};
+
+        const std::time_t now = std::time(nullptr);
+        const std::filesystem::path outputDirectory(config_.outputDirectory);
+        const std::filesystem::path stem = reserveCapturePath(outputDirectory, makeCaptureBasename(now));
+        const std::filesystem::path rawPath = std::filesystem::path(stem).concat(".raw");
+        const std::filesystem::path jsonPath = std::filesystem::path(stem).concat(".json");
+
+        writeRawCapture(rawPath, capture.data(), capture.sampleCount());
+
+        RawCaptureMetadata metadata;
+        metadata.rawFilename = rawPath.filename().string();
+        metadata.timestampUtc = formatTimestampUtc(now);
+        metadata.volumes = capturePlan.volumes;
+        metadata.bScansPerVolume = capturePlan.bScansPerVolume;
+        metadata.totalBScans = capturePlan.targetFrames;
+        metadata.spectralSamplesPerALine = capturePlan.spectralSamples;
+        metadata.activeALinesPerBScan = capturePlan.activeLines;
+        metadata.flybackALines = config_.flybackSamples;
+        metadata.physicalALinesPerCameraFrame = scanCycleSamples_;
+        metadata.cameraBitDepth = kBitFlowBitsPerPixel;
+        metadata.xMinVolts = config_.xMinVolts;
+        metadata.xMaxVolts = config_.xMaxVolts;
+        metadata.yAmplitudeVolts = config_.yAmplitudeVolts;
+        metadata.dispersionC2 = config_.c2;
+        metadata.dispersionC3 = config_.c3;
+        metadata.calibrationPath = config_.calibrationPath;
+        metadata.engineName = kEngineName;
+        metadata.engineVersion = kEngineVersion;
+        metadata.firstFrameId = captureFirstFrameId;
+        metadata.firstFrameIdValid = captureFirstFrameIdValid;
+
+        writeCaptureMetadata(jsonPath, metadata);
+
+        log(OctLogLevel::Info, "saved " + rawPath.string() + " and " + jsonPath.string());
+    } else {
+        // If stopped before the capture finished, whether it was Inactive or
+        // still Armed. Reserved memory is handed back and nothing is written.
+        if (capture.state() != CaptureState::Inactive) {
+            log(OctLogLevel::Info, "stopped while the capture was " +
+                std::string(captureStateName(capture.state())) + ". No data was saved.");
+        }
+        
+        capture.release();
+    }
 
     setState(OctSessionState::Stopped);
     log(OctLogLevel::Info, "stopped after " + std::to_string(processedFrames_) + " frames (" +

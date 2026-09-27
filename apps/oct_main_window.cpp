@@ -30,6 +30,8 @@ QString stateName(oct::OctSessionState state) {
         return QStringLiteral("Running");
     case oct::OctSessionState::Stopping:
         return QStringLiteral("Stopping");
+    case oct::OctSessionState::Writing:
+        return QStringLiteral("Writing dataset");
     case oct::OctSessionState::Stopped:
         return QStringLiteral("Stopped");
     }
@@ -106,13 +108,35 @@ void OctMainWindow::buildUi() {
     configLayout->addRow(QStringLiteral("Flyback samples:"), flybackSamplesEdit_);
     leftLayout->addWidget(configBox);
 
+    // --- Capture ----------------------------------------------------------
+    QGroupBox* const captureBox = new QGroupBox(QStringLiteral("Capture"), leftPanel);
+    QFormLayout* const captureLayout = new QFormLayout(captureBox);
+
+    volumesToSaveEdit_ = new QLineEdit(QStringLiteral("5"), captureBox);
+    outputDirectoryEdit_ = new QLineEdit(captureBox);
+    browseOutputButton_ = new QPushButton(QStringLiteral("Browse..."), captureBox);
+
+    QWidget* const outputRow = new QWidget(captureBox);
+    QHBoxLayout* const outputLayout = new QHBoxLayout(outputRow);
+    outputLayout->setContentsMargins(0, 0, 0, 0);
+    outputLayout->addWidget(outputDirectoryEdit_);
+    outputLayout->addWidget(browseOutputButton_);
+
+    captureLayout->addRow(QStringLiteral("Volumes to save:"), volumesToSaveEdit_);
+    captureLayout->addRow(QStringLiteral("Output location:"), outputRow);
+    leftLayout->addWidget(captureBox);
+
     QWidget* const buttonRow = new QWidget(leftPanel);
     QHBoxLayout* const buttonLayout = new QHBoxLayout(buttonRow);
     buttonLayout->setContentsMargins(0, 0, 0, 0);
     startButton_ = new QPushButton(QStringLiteral("Start"), buttonRow);
+    saveButton_ = new QPushButton(QStringLiteral("Save"), buttonRow);
     stopButton_ = new QPushButton(QStringLiteral("Stop"), buttonRow);
-    stopButton_->setEnabled(false);
+    saveButton_->setToolTip(QStringLiteral(
+        "Records the configured volumes, starting at the next complete volume, "
+        "then stops Free Run and writes the dataset."));
     buttonLayout->addWidget(startButton_);
+    buttonLayout->addWidget(saveButton_);
     buttonLayout->addWidget(stopButton_);
     leftLayout->addWidget(buttonRow);
 
@@ -145,8 +169,12 @@ void OctMainWindow::buildUi() {
     setCentralWidget(central);
 
     connect(browseButton_, &QPushButton::clicked, this, &OctMainWindow::onBrowse);
+    connect(browseOutputButton_, &QPushButton::clicked, this, &OctMainWindow::onBrowseOutput);
     connect(startButton_, &QPushButton::clicked, this, &OctMainWindow::onStart);
+    connect(saveButton_, &QPushButton::clicked, this, &OctMainWindow::onSave);
     connect(stopButton_, &QPushButton::clicked, this, &OctMainWindow::onStop);
+
+    setControlState(oct::OctControlState::Idle);
 }
 
 void OctMainWindow::onBrowse() {
@@ -154,6 +182,14 @@ void OctMainWindow::onBrowse() {
         calibrationEdit_->text(), QStringLiteral("CSV files (*.csv);;All files (*)"));
     if (!path.isEmpty()) {
         calibrationEdit_->setText(path);
+    }
+}
+
+void OctMainWindow::onBrowseOutput() {
+    const QString path = QFileDialog::getExistingDirectory(this,
+        QStringLiteral("Select the capture output directory"), outputDirectoryEdit_->text());
+    if (!path.isEmpty()) {
+        outputDirectoryEdit_->setText(path);
     }
 }
 
@@ -177,6 +213,7 @@ bool OctMainWindow::readConfig(oct::OctSessionConfig& config, QString& error) co
         {activeLinesEdit_, "Active A-lines", &config.activeLines},
         {bScansPerVolumeEdit_, "B-scans per volume", &config.bScansPerVolume},
         {flybackSamplesEdit_, "Flyback samples", &config.flybackSamples},
+        {volumesToSaveEdit_, "Volumes to save", &config.volumesToSave},
     };
 
     for (const SizeField& field : sizeFields) {
@@ -219,9 +256,11 @@ bool OctMainWindow::readConfig(oct::OctSessionConfig& config, QString& error) co
         error = QStringLiteral("C2 and C3 must be numbers.");
         return false;
     }
+
     config.c2 = static_cast<float>(c2);
     config.c3 = static_cast<float>(c3);
 
+    config.outputDirectory = outputDirectoryEdit_->text().trimmed().toStdString();
     return true;
 }
 
@@ -237,6 +276,18 @@ void OctMainWindow::setConfigEnabled(bool enabled) {
     yAmplitudeEdit_->setEnabled(enabled);
     bScansPerVolumeEdit_->setEnabled(enabled);
     flybackSamplesEdit_->setEnabled(enabled);
+    volumesToSaveEdit_->setEnabled(enabled);
+    outputDirectoryEdit_->setEnabled(enabled);
+    browseOutputButton_->setEnabled(enabled);
+}
+
+void OctMainWindow::setControlState(oct::OctControlState state) {
+    controlState_ = state;
+    const oct::OctControlEnables enables = oct::controlEnablesFor(state);
+    startButton_->setEnabled(enables.start);
+    saveButton_->setEnabled(enables.save);
+    stopButton_->setEnabled(enables.stop);
+    setConfigEnabled(enables.configuration);
 }
 
 void OctMainWindow::setStatus(const QString& text) {
@@ -318,9 +369,7 @@ void OctMainWindow::onStart() {
         emit previewReady();
     });
 
-    setConfigEnabled(false);
-    startButton_->setEnabled(false);
-    stopButton_->setEnabled(true);
+    setControlState(oct::OctControlState::Starting);
     showMessage(QString(), false);
     setStatus(QStringLiteral("Starting"));
     running_ = true;
@@ -340,6 +389,18 @@ void OctMainWindow::onStart() {
     };
 
     worker_ = std::thread(workerFunction);
+}
+
+void OctMainWindow::onSave() {
+    if (!running_ || controlState_ != oct::OctControlState::FreeRun) {
+        return;
+    }
+
+    if (session_) {
+        session_->requestSave();
+    }
+
+    setControlState(oct::OctControlState::Armed);
 }
 
 void OctMainWindow::onStop() {
@@ -436,7 +497,14 @@ void OctMainWindow::onSessionLog(QString message, bool warning) {
 }
 
 void OctMainWindow::onSessionStateChanged(int state) {
-    setStatus(stateName(static_cast<oct::OctSessionState>(state)));
+    const oct::OctSessionState sessionState = static_cast<oct::OctSessionState>(state);
+    setStatus(stateName(sessionState));
+
+    if (sessionState == oct::OctSessionState::Running && controlState_ == oct::OctControlState::Starting) {
+        setControlState(oct::OctControlState::FreeRun);
+    } else if (sessionState == oct::OctSessionState::Writing) {
+        setControlState(oct::OctControlState::Writing);
+    }
 }
 
 void OctMainWindow::onSessionFinished(QString error) {
@@ -452,9 +520,7 @@ void OctMainWindow::onSessionFinished(QString error) {
         previewNotificationPending_ = false;
     }
 
-    setConfigEnabled(true);
-    startButton_->setEnabled(true);
-    stopButton_->setEnabled(false);
+    setControlState(oct::OctControlState::Idle);
 
     if (error.isEmpty()) {
         setStatus(QStringLiteral("Idle"));

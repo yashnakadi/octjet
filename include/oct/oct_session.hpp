@@ -4,6 +4,7 @@
 
 #include "oct/oct_preview.hpp"
 #include "oct/processing_error.hpp"
+#include "oct/raw_capture.hpp"
 #include "oct/raw_frame.hpp"
 
 #include <atomic>
@@ -29,15 +30,20 @@ struct OctSessionConfig {
 
     // B-scans in one volume
     std::size_t bScansPerVolume = 1;
+    std::size_t volumesToSave = 1;
+    std::string outputDirectory;
 };
 
 void validateOctSessionConfig(const OctSessionConfig& config);
 
+RawCapturePlan capturePlanFor(const OctSessionConfig& config);
+
 // Where a run currently is. Reported through the state callback.
 enum class OctSessionState {
-    Starting,   // building the pipeline, opening hardware, warming up
+    Starting,   // building the pipeline, reserving capture memory, opening hardware, warming up
     Running,    // acquiring and processing live frames
     Stopping,   // left the loop, shutting hardware down safely
+    Writing,    // hardware is stopped and a completed capture is going to disk
     Stopped     // hardware is stopped and the galvos are parked
 };
 
@@ -113,6 +119,7 @@ private:
     FrameDimensions acquisitionDims_;
 
     std::atomic<bool> stopRequested_;
+    std::atomic<bool> saveRequested_;
 
     StateCallback stateCallback_;
     StatsCallback statsCallback_;
@@ -178,6 +185,10 @@ public:
     // before it starts. The live loop notices at the next frame boundary.
     void requestStop() { stopRequested_.store(true); }
     bool stopRequested() const { return stopRequested_.load(); }
+
+    // Arms the finite raw capture.
+    void requestSave() { saveRequested_.store(true); }
+    bool saveRequested() const { return saveRequested_.load(); }
 };
 
 } // namespace oct

@@ -3,11 +3,14 @@
 #include "oct/oct_session.hpp"
 
 #include "oct/bitflow_geometry.hpp"
+#include "oct/raw_capture.hpp"
 #include "oct/scan_waveform.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <string>
+#include <system_error>
 
 namespace oct {
 
@@ -39,6 +42,24 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
         throw ProcessingError("spectralSamples must be even, got " +
             std::to_string(config.spectralSamples));
     }
+
+    // Capture sizing
+    (void)makeRawCapturePlan(config.volumesToSave, config.bScansPerVolume, config.activeLines, config.spectralSamples);
+
+    if (config.outputDirectory.empty()) {
+        throw ProcessingError("an output directory is required for raw capture");
+    }
+
+    std::error_code directoryError;
+    const std::filesystem::path outputPath(config.outputDirectory);
+    if (!std::filesystem::is_directory(outputPath, directoryError)) {
+        throw ProcessingError("the output directory is not an existing directory: " + config.outputDirectory);
+    }
+}
+
+// Defined here rather than in oct_session.cpp so a frontend can size the capture
+RawCapturePlan capturePlanFor(const OctSessionConfig& config) {
+    return makeRawCapturePlan(config.volumesToSave, config.bScansPerVolume, config.activeLines, config.spectralSamples);
 }
 
 double percentileMs(const std::vector<double>& sortedSamples, double fraction) {

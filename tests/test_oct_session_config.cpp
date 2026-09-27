@@ -3,9 +3,12 @@
 // anywhere.
 #include "oct/oct_session.hpp"
 #include "oct/processing_error.hpp"
+#include "oct/scan_waveform.hpp"
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <vector>
@@ -41,6 +44,17 @@ void checkThrowsContaining(Fn&& fn, const char* needle, int line) {
 #define CHECK_THROWS(expr, needle) \
     checkThrowsContaining([&] { (void)(expr); }, needle, __LINE__)
 
+// A real directory, because the configuration now requires one that exists.
+const std::filesystem::path& outputDirectory() {
+    static const std::filesystem::path directory = [] {
+        const std::filesystem::path path =
+            std::filesystem::temp_directory_path() / "oct_session_config_test_output";
+        std::filesystem::create_directories(path);
+        return path;
+    }();
+    return directory;
+}
+
 // The tested 250 kHz repeated B-scan configuration.
 oct::OctSessionConfig testedConfig() {
     oct::OctSessionConfig config;
@@ -53,6 +67,8 @@ oct::OctSessionConfig testedConfig() {
     config.xMaxVolts = 1.5;
     config.yAmplitudeVolts = 1.0;
     config.flybackSamples = 150;
+    config.volumesToSave = 1;
+    config.outputDirectory = outputDirectory().string();
     return config;
 }
 
@@ -163,6 +179,62 @@ void testVolumeConfiguration() {
 
 // Stage-timing fields must start at a safe zero and never be published as a
 // divide-by-zero before any frame has been processed.
+// The capture sizing and output location are validated before Free Run, so
+// a bad value keeps the session in Idle instead of failing after the camera
+// has started.
+void testCaptureConfiguration() {
+    // volumesToSave == 0 is rejected.
+    oct::OctSessionConfig noVolumes = testedConfig();
+    noVolumes.volumesToSave = 0;
+    CHECK_THROWS(oct::validateOctSessionConfig(noVolumes), "volumes to save must be at least 1");
+
+    // So is a capture whose size overflows.
+    oct::OctSessionConfig huge = testedConfig();
+    huge.volumesToSave = std::numeric_limits<std::size_t>::max();
+    CHECK_THROWS(oct::validateOctSessionConfig(huge), "overflows");
+
+    oct::OctSessionConfig noDirectory = testedConfig();
+    noDirectory.outputDirectory.clear();
+    CHECK_THROWS(oct::validateOctSessionConfig(noDirectory), "output directory is required");
+
+    oct::OctSessionConfig missingDirectory = testedConfig();
+    missingDirectory.outputDirectory =
+        (outputDirectory() / "does_not_exist").string();
+    CHECK_THROWS(oct::validateOctSessionConfig(missingDirectory),
+                 "not an existing directory");
+
+    // A file is not a directory.
+    const std::filesystem::path file = outputDirectory() / "a_file.txt";
+    { std::ofstream(file) << "x"; }
+    oct::OctSessionConfig fileDirectory = testedConfig();
+    fileDirectory.outputDirectory = file.string();
+    CHECK_THROWS(oct::validateOctSessionConfig(fileDirectory), "not an existing directory");
+    std::filesystem::remove(file);
+
+    // capturePlanFor() reports the sizes without allocating anything.
+    oct::OctSessionConfig volumetric = testedConfig();
+    volumetric.bScansPerVolume = 100;
+    volumetric.volumesToSave = 5;
+    oct::validateOctSessionConfig(volumetric);
+    const oct::RawCapturePlan plan = oct::capturePlanFor(volumetric);
+
+    CHECK(plan.targetFrames == 500);
+    CHECK(plan.activeLines == 1024);
+    CHECK(plan.totalCaptureBytes == 500ull * 1024ull * 2048ull * sizeof(std::uint16_t));
+
+    // Flyback is excluded. The camera frame is 1024 + 150 = 1174 A-lines,
+    // but the capture records only the 1024 active ones.
+    oct::GalvoScanParameters scan;
+    scan.activeLines = volumetric.activeLines;
+    scan.flybackSamples = volumetric.flybackSamples;
+    scan.xMinVolts = volumetric.xMinVolts;
+    scan.xMaxVolts = volumetric.xMaxVolts;
+    scan.yAmplitudeVolts = volumetric.yAmplitudeVolts;
+    scan.bScansPerVolume = volumetric.bScansPerVolume;
+    CHECK(oct::scanCycleSamples(scan) == 1174);
+    CHECK(plan.activeLines < oct::scanCycleSamples(scan));
+}
+
 void testStageTimingDefaults() {
     const oct::OctSessionStats stats;
 
@@ -242,6 +314,7 @@ int main() {
     testScanGeometryEnforced();
     testAcquisitionGeometryEnforced();
     testVolumeConfiguration();
+    testCaptureConfiguration();
     testStageTimingDefaults();
     testPercentiles();
 

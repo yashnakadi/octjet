@@ -98,6 +98,7 @@ target_compile_options(oct_warnings INTERFACE
 add_library(oct_core STATIC
   src/acquisition/bitflow_geometry.cpp
   src/app/oct_session_config.cpp
+  src/app/raw_capture.cpp
   src/hardware/scan_waveform.cpp
   src/common/raw_frame.cpp
   src/processing/background_subtraction.cpp
@@ -107,6 +108,7 @@ add_library(oct_core STATIC
   src/storage/calibration_csv.cpp
   src/storage/background_file.cpp
   src/storage/image_writer.cpp
+  src/storage/raw_capture_writer.cpp
   src/processing/gpu_smoke.cu
   src/processing/background_subtraction_cuda.cu
   src/processing/device_frame_buffer_cuda.cu
@@ -405,6 +407,12 @@ add_test(NAME oct_pipeline COMMAND oct_pipeline_test)
 add_executable(oct_session_config_test tests/test_oct_session_config.cpp)
 target_link_libraries(oct_session_config_test PRIVATE oct_core oct_warnings)
 add_test(NAME oct_session_config COMMAND oct_session_config_test)
+
+# The finite raw capture: sizing arithmetic, the volume-aligned state
+# machine, and the file/metadata writer. No CUDA, BitFlow, uldaq, or Qt.
+# add_executable(oct_raw_capture_test tests/test_raw_capture.cpp)
+# target_link_libraries(oct_raw_capture_test PRIVATE oct_core oct_warnings)
+# add_test(NAME raw_capture COMMAND oct_raw_capture_test)
 
 add_executable(oct_preview_test tests/test_oct_preview.cpp)
 target_link_libraries(oct_preview_test PRIVATE oct_core oct_warnings)

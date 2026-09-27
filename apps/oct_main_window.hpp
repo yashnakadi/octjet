@@ -42,7 +42,9 @@ signals:
 
 private slots:
     void onBrowse();
+    void onBrowseOutput();
     void onStart();
+    void onSave();
     void onStop();
     void onPreviewReady();
     void onStatsReady(oct::OctSessionStats stats);
@@ -62,9 +64,13 @@ private:
     QLineEdit* yAmplitudeEdit_ = nullptr;
     QLineEdit* bScansPerVolumeEdit_ = nullptr;
     QLineEdit* flybackSamplesEdit_ = nullptr;
+    QLineEdit* volumesToSaveEdit_ = nullptr;
+    QLineEdit* outputDirectoryEdit_ = nullptr;
 
     QPushButton* browseButton_ = nullptr;
+    QPushButton* browseOutputButton_ = nullptr;
     QPushButton* startButton_ = nullptr;
+    QPushButton* saveButton_ = nullptr;
     QPushButton* stopButton_ = nullptr;
 
     // Display and status.
@@ -80,6 +86,9 @@ private:
     bool running_ = false;
     bool closeAfterStop_ = false;
 
+    // Which controls are usable.
+    oct::OctControlState controlState_ = oct::OctControlState::Idle;
+
     // Latest-frame handoff. Each preview owns its pixels and shares nothing
     // with CUDA, pinned memory, or the session, so the only shared state is
     // one shared_ptr and one flag.
@@ -94,6 +103,7 @@ private:
 
     void buildUi();
     bool readConfig(oct::OctSessionConfig& config, QString& error) const;
+    void setControlState(oct::OctControlState state);
     void setConfigEnabled(bool enabled);
     void setStatus(const QString& text);
     void showMessage(const QString& text, bool warning);

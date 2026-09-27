@@ -33,6 +33,9 @@ constexpr const char* kBindAddress = "0.0.0.0";
 oct::OctSessionConfig makeSessionConfig() {
     oct::OctSessionConfig config;
     config.calibrationPath = OCT_WEB_CALIBRATION_FILE;
+
+    config.volumesToSave = 1;
+    config.outputDirectory = ".";
     return config;
 }
 
@@ -189,6 +192,7 @@ int main() {
                         appState = AppState::Running;
                         break;
                     case oct::OctSessionState::Stopping:
+                    case oct::OctSessionState::Writing:
                         appState = AppState::Stopping;
                         break;
                     case oct::OctSessionState::Stopped:
