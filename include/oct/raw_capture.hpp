@@ -56,7 +56,7 @@ private:
     CaptureState state_;
     // The index of the frame currently in hand.
     std::size_t bScanIndexInVolume_;
-    std::size_t capturedFrames_;
+    std::size_t capturedBScans_;
 
     bool currentFrameCaptured_;
 
@@ -69,6 +69,9 @@ public:
     const RawCapturePlan& plan() const noexcept { return plan_; }
     CaptureState state() const noexcept { return state_; }
     std::size_t bScanIndexInVolume() const noexcept { return bScanIndexInVolume_; }
+
+    // Capture progress in saved B-scans.
+    std::size_t capturedBScans() const noexcept { return capturedBScans_; }
 
     bool isCapturing() const noexcept { return state_ == CaptureState::Capturing; }
     bool isComplete() const noexcept { return state_ == CaptureState::Complete; }
@@ -112,6 +115,7 @@ struct OctControlEnables {
     bool configuration = false;
 };
 
-OctControlEnables controlEnablesFor(OctControlState state);
+// 'captureAvailable' is false for a Free Run started with volumesToSave == 0.
+OctControlEnables controlEnablesFor(OctControlState state, bool captureAvailable);
 
 } // namespace oct

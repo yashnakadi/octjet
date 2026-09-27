@@ -43,18 +43,23 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
             std::to_string(config.spectralSamples));
     }
 
-    // Capture sizing
-    (void)makeRawCapturePlan(config.volumesToSave, config.bScansPerVolume, config.activeLines, config.spectralSamples);
+    if (rawCaptureEnabled(config)) {
+        (void)makeRawCapturePlan(config.volumesToSave, config.bScansPerVolume, config.activeLines, config.spectralSamples);
 
-    if (config.outputDirectory.empty()) {
-        throw ProcessingError("an output directory is required for raw capture");
-    }
+        if (config.outputDirectory.empty()) {
+            throw ProcessingError("an output directory is required for raw capture");
+        }
 
-    std::error_code directoryError;
-    const std::filesystem::path outputPath(config.outputDirectory);
-    if (!std::filesystem::is_directory(outputPath, directoryError)) {
-        throw ProcessingError("the output directory is not an existing directory: " + config.outputDirectory);
+        std::error_code directoryError;
+        const std::filesystem::path outputPath(config.outputDirectory);
+        if (!std::filesystem::is_directory(outputPath, directoryError)) {
+            throw ProcessingError("the output directory is not an existing directory: " + config.outputDirectory);
+        }
     }
+}
+
+bool rawCaptureEnabled(const OctSessionConfig& config) {
+    return config.volumesToSave > 0;
 }
 
 // Defined here rather than in oct_session.cpp so a frontend can size the capture

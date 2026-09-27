@@ -183,17 +183,38 @@ void testVolumeConfiguration() {
 // a bad value keeps the session in Idle instead of failing after the camera
 // has started.
 void testCaptureConfiguration() {
-    // volumesToSave == 0 is rejected.
-    oct::OctSessionConfig noVolumes = testedConfig();
-    noVolumes.volumesToSave = 0;
-    CHECK_THROWS(oct::validateOctSessionConfig(noVolumes), "volumes to save must be at least 1");
+    // volumesToSave == 0 disables raw capture for the run, and is valid.
+    oct::OctSessionConfig noCapture = testedConfig();
+    noCapture.volumesToSave = 0;
+    noCapture.outputDirectory.clear();
+    oct::validateOctSessionConfig(noCapture);
+    CHECK(!oct::rawCaptureEnabled(noCapture));
+
+    // Not even a nonexistent directory matters when nothing will be written.
+    oct::OctSessionConfig noCaptureBadPath = noCapture;
+    noCaptureBadPath.outputDirectory = "/no/such/directory/anywhere";
+    oct::validateOctSessionConfig(noCaptureBadPath);
+
+    // A capture size that would overflow is also irrelevant, because no plan
+    // is formed. bScansPerVolume is still validated by the scan parameters.
+    oct::OctSessionConfig noCaptureHuge = noCapture;
+    noCaptureHuge.bScansPerVolume = 4;
+    oct::validateOctSessionConfig(noCaptureHuge);
+
+    // One volume is the smallest real capture, and it does enable capture.
+    oct::OctSessionConfig oneVolume = testedConfig();
+    oneVolume.volumesToSave = 1;
+    oct::validateOctSessionConfig(oneVolume);
+    CHECK(oct::rawCaptureEnabled(oneVolume));
 
     // So is a capture whose size overflows.
     oct::OctSessionConfig huge = testedConfig();
     huge.volumesToSave = std::numeric_limits<std::size_t>::max();
     CHECK_THROWS(oct::validateOctSessionConfig(huge), "overflows");
 
+    // With capture enabled the directory requirement is unchanged.
     oct::OctSessionConfig noDirectory = testedConfig();
+    noDirectory.volumesToSave = 2;
     noDirectory.outputDirectory.clear();
     CHECK_THROWS(oct::validateOctSessionConfig(noDirectory), "output directory is required");
 

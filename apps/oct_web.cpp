@@ -33,9 +33,8 @@ constexpr const char* kBindAddress = "0.0.0.0";
 oct::OctSessionConfig makeSessionConfig() {
     oct::OctSessionConfig config;
     config.calibrationPath = OCT_WEB_CALIBRATION_FILE;
-
-    config.volumesToSave = 1;
-    config.outputDirectory = ".";
+    
+    config.volumesToSave = 0;
     return config;
 }
 

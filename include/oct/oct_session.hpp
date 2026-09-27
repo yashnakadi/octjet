@@ -30,13 +30,19 @@ struct OctSessionConfig {
 
     // B-scans in one volume
     std::size_t bScansPerVolume = 1;
+
     std::size_t volumesToSave = 1;
+
+    // Only required when volumesToSave > 0.
     std::string outputDirectory;
 };
 
 void validateOctSessionConfig(const OctSessionConfig& config);
 
 RawCapturePlan capturePlanFor(const OctSessionConfig& config);
+
+// False when volumesToSave == 0.
+bool rawCaptureEnabled(const OctSessionConfig& config);
 
 // Where a run currently is. Reported through the state callback.
 enum class OctSessionState {

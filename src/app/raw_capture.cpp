@@ -71,7 +71,7 @@ RawCaptureController::RawCaptureController(const RawCapturePlan& plan)
     : plan_(plan),
     state_(CaptureState::Inactive),
     bScanIndexInVolume_(0),
-    capturedFrames_(0),
+    capturedBScans_(0),
     currentFrameCaptured_(false) {
     const std::size_t totalSamples = checkedMultiply(plan_.targetFrames, plan_.samplesPerBScan,
         "total capture samples");
@@ -117,14 +117,14 @@ std::uint16_t* RawCaptureController::destinationForCurrentFrame() {
     }
 
     currentFrameCaptured_ = true;
-    return storage_.data() + capturedFrames_ * plan_.samplesPerBScan;
+    return storage_.data() + capturedBScans_ * plan_.samplesPerBScan;
 }
 
 void RawCaptureController::completeCurrentFrame() {
     if (currentFrameCaptured_) {
         currentFrameCaptured_ = false;
-        capturedFrames_++;
-        if (capturedFrames_ >= plan_.targetFrames) {
+        capturedBScans_++;
+        if (capturedBScans_ >= plan_.targetFrames) {
             state_ = CaptureState::Complete;
         }
     }
@@ -137,7 +137,7 @@ void RawCaptureController::release() {
     std::vector<std::uint16_t>().swap(storage_);
 }
 
-OctControlEnables controlEnablesFor(OctControlState state) {
+OctControlEnables controlEnablesFor(OctControlState state, bool captureAvailable) {
     OctControlEnables enables;
 
     switch (state) {
@@ -150,8 +150,7 @@ OctControlEnables controlEnablesFor(OctControlState state) {
         enables.stop = true;
         break;
     case OctControlState::FreeRun:
-        // The only state in which a capture can be requested.
-        enables.save = true;
+        enables.save = captureAvailable;
         enables.stop = true;
         break;
     case OctControlState::Armed:

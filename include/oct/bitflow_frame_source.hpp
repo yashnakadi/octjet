@@ -57,7 +57,7 @@ private:
     void stopSynchronizedLineClock() noexcept;
 
 public:
-    BitFlowFrameSource(int deviceIndex, FrameDimensions dims, std::size_t bufferCount = 4);
+    BitFlowFrameSource(int deviceIndex, FrameDimensions dims, std::size_t bufferCount = 16);
     ~BitFlowFrameSource();
     BitFlowFrameSource(const BitFlowFrameSource&) = delete;
     BitFlowFrameSource& operator=(const BitFlowFrameSource&) = delete;

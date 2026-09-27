@@ -112,7 +112,7 @@ void OctMainWindow::buildUi() {
     QGroupBox* const captureBox = new QGroupBox(QStringLiteral("Capture"), leftPanel);
     QFormLayout* const captureLayout = new QFormLayout(captureBox);
 
-    volumesToSaveEdit_ = new QLineEdit(QStringLiteral("5"), captureBox);
+    volumesToSaveEdit_ = new QLineEdit(QStringLiteral("0"), captureBox);
     outputDirectoryEdit_ = new QLineEdit(captureBox);
     browseOutputButton_ = new QPushButton(QStringLiteral("Browse..."), captureBox);
 
@@ -122,6 +122,7 @@ void OctMainWindow::buildUi() {
     outputLayout->addWidget(outputDirectoryEdit_);
     outputLayout->addWidget(browseOutputButton_);
 
+    volumesToSaveEdit_->setToolTip(QStringLiteral("0 disables raw capture for the run."));
     captureLayout->addRow(QStringLiteral("Volumes to save:"), volumesToSaveEdit_);
     captureLayout->addRow(QStringLiteral("Output location:"), outputRow);
     leftLayout->addWidget(captureBox);
@@ -283,7 +284,7 @@ void OctMainWindow::setConfigEnabled(bool enabled) {
 
 void OctMainWindow::setControlState(oct::OctControlState state) {
     controlState_ = state;
-    const oct::OctControlEnables enables = oct::controlEnablesFor(state);
+    const oct::OctControlEnables enables = oct::controlEnablesFor(state, captureEnabledForRun_);
     startButton_->setEnabled(enables.start);
     saveButton_->setEnabled(enables.save);
     stopButton_->setEnabled(enables.stop);
@@ -368,6 +369,8 @@ void OctMainWindow::onStart() {
 
         emit previewReady();
     });
+
+    captureEnabledForRun_ = oct::rawCaptureEnabled(config);
 
     setControlState(oct::OctControlState::Starting);
     showMessage(QString(), false);
@@ -520,6 +523,7 @@ void OctMainWindow::onSessionFinished(QString error) {
         previewNotificationPending_ = false;
     }
 
+    captureEnabledForRun_ = false;
     setControlState(oct::OctControlState::Idle);
 
     if (error.isEmpty()) {

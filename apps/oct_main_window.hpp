@@ -89,6 +89,9 @@ private:
     // Which controls are usable.
     oct::OctControlState controlState_ = oct::OctControlState::Idle;
 
+    // Taken from the parsed configuration when the run starts.
+    bool captureEnabledForRun_ = false;
+
     // Latest-frame handoff. Each preview owns its pixels and shares nothing
     // with CUDA, pinned memory, or the session, so the only shared state is
     // one shared_ptr and one flag.
