@@ -388,18 +388,24 @@ void OctSession::run() {
             }
         }
 
-        const auto startTime = std::chrono::steady_clock::now();
-
-        // Each acquired frame holds the whole scan cycle, but only the first
-        // activeLines rows are the B-scan.
         const CudaRawFrameView activeFrame = activePrefixView(acquired.frame, processingDims_);
+
+        const auto processingStart = std::chrono::steady_clock::now();
         pipeline.processToDevice(activeFrame, generatePreview);
 
-        const auto endTime = std::chrono::steady_clock::now();
-        // Covers the whole of processToDevice(), so on a preview frame it
-        // includes the preview-conversion kernel too. The download and the
-        // owned-frame build below are timed separately.
-        const double processingMs = std::chrono::duration<double, std::milli>(endTime - startTime).count();
+        double previewDownloadMs = 0.0;
+        if (generatePreview) {
+            const auto previewStart = std::chrono::steady_clock::now();
+            pipeline.downloadPreview(previewDownloadPixels, pipeline.previewSampleCount());
+            const auto previewEnd = std::chrono::steady_clock::now();
+
+            previewDownloadMs =
+                std::chrono::duration<double, std::milli>(previewEnd - previewStart).count();
+        }
+
+        const auto processingEnd = std::chrono::steady_clock::now();
+        const double processingMs =
+            std::chrono::duration<double, std::milli>(processingEnd - processingStart).count();
 
         processedFrames_++;
 
@@ -409,8 +415,7 @@ void OctSession::run() {
             runProcessingMaxMs_ = processingMs;
         }
 
-        // GPU stage times for this frame. Only live acquisition frames reach
-        // here, so warm-up never contaminates these means.
+        // GPU stage times for this frame.
         const OctPipelineTiming& timing = pipeline.lastTiming();
         intervalBackgroundSumMs_ += timing.backgroundMs;
         intervalPreprocessingSumMs_ += timing.spectralPreprocessingMs;
@@ -424,22 +429,15 @@ void OctSession::run() {
         }
 
         if (generatePreview) {
-            const auto previewStart = std::chrono::steady_clock::now();
-            pipeline.downloadPreview(previewDownloadPixels, pipeline.previewSampleCount());
-            const auto previewEnd = std::chrono::steady_clock::now();
-
-            const double previewMs =
-                std::chrono::duration<double, std::milli>(previewEnd - previewStart).count();
-
             previewsGenerated_++;
             intervalPreviews_++;
-            intervalPreviewSumMs_ += previewMs;
-            if (previewMs > intervalPreviewMaxMs_) {
-                intervalPreviewMaxMs_ = previewMs;
+            intervalPreviewSumMs_ += previewDownloadMs;
+            if (previewDownloadMs > intervalPreviewMaxMs_) {
+                intervalPreviewMaxMs_ = previewDownloadMs;
             }
 
             if (previewCallback_) {
-                // One host-to-host copy
+                // One host-to-host copy, into a frame the frontend owns.
                 const auto copyStart = std::chrono::steady_clock::now();
                 const PreviewFramePtr frame = makeOctPreviewFrame(previewDownloadPixels,
                     pipeline.previewWidth(), pipeline.previewHeight());

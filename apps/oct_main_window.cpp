@@ -444,16 +444,12 @@ void OctMainWindow::onPreviewReady() {
 }
 
 void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
-    // "total mean" is the CPU-observed processToDevice() duration; "GPU mean"
-    // is the CUDA-event sum of the four stages. The difference is launch and
-    // API overhead plus the end-of-frame synchronization, so they are not
-    // expected to match.
     processingLabel_->setText(QStringLiteral(
         "Processing:\n"
         "  frames: %1\n"
         "  missed: %2\n"
-        "  total mean: %3 ms\n"
-        "  GPU mean: %4 ms\n"
+        "  processing mean: %3 ms\n"
+        "  GPU reconstruction: %4 ms\n"
         "  background: %5 ms\n"
         "  preprocessing: %6 ms\n"
         "  FFT: %7 ms\n"
@@ -463,7 +459,7 @@ void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
         "  p99:  %11 ms")
         .arg(stats.processedFrames)
         .arg(stats.droppedFrames)
-        .arg(stats.processingMeanMs, 0, 'f', 2)
+        .arg(stats.processingMeanMs, 0, 'f', 3)
         .arg(stats.gpuPipelineMeanMs, 0, 'f', 3)
         .arg(stats.backgroundMeanMs, 0, 'f', 3)
         .arg(stats.spectralPreprocessingMeanMs, 0, 'f', 3)
@@ -480,8 +476,8 @@ void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
         "  generated: %1\n"
         "  displayed: %2\n"
         "  replaced: %3\n"
-        "  conversion mean: %4 ms\n"
-        "  D2H mean: %5 ms\n"
+        "  conversion mean: %4 ms / preview\n"
+        "  D2H mean: %5 ms / preview\n"
         "  D2H max:  %6 ms\n"
         "  host frame mean: %7 ms\n"
         "  host frame max:  %8 ms")

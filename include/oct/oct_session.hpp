@@ -59,11 +59,11 @@ enum class OctLogLevel { Info, Warning };
 struct OctSessionStats {
     // Whole run.
     std::uint64_t processedFrames = 0;
-    std::uint64_t droppedFrames = 0;      // frames missed, from frame-ID gaps
+    // Frames missed, from frame-ID gaps
+    std::uint64_t droppedFrames = 0;
     double runProcessingMeanMs = 0.0;
     double runProcessingMaxMs = 0.0;
 
-    // Processing time includes the preview-conversion kernel
     std::uint64_t intervalFrames = 0;
     double processingMeanMs = 0.0;
     double processingMaxMs = 0.0;
@@ -74,15 +74,14 @@ struct OctSessionStats {
     double spectralPreprocessingMeanMs = 0.0;
     double fftMeanMs = 0.0;
     double imageFormationMeanMs = 0.0;
-    // The four stages above, excluding preview conversion.
+    // GPU reconstruction mean which is the total of four stages above.
+    // Does not include preview conversion and the preview download.
     double gpuPipelineMeanMs = 0.0;
 
-    // A preview is "generated" once its GPU conversion, its single device-to-host transfer, and its copy
-    // into an owned frame have all completed.
     std::uint64_t previewsGenerated = 0;
     std::uint64_t intervalPreviews = 0;
 
-    // The single device-to-host transfer only
+    // The device-to-host transfer.
     double previewDownloadMeanMs = 0.0;
     double previewDownloadMaxMs = 0.0;
 
@@ -90,7 +89,7 @@ struct OctSessionStats {
     double previewHostFrameMeanMs = 0.0;
     double previewHostFrameMaxMs = 0.0;
 
-    // GPU preview conversion, averaged over the previews actually generated rather than over every processed frame.
+    // GPU preview conversion.
     double previewConversionMeanMs = 0.0;
 
     // Only populated while the scan is running.
