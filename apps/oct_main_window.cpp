@@ -1,5 +1,7 @@
 #include "oct_main_window.hpp"
 
+#include "spectrum_plot_widget.hpp"
+
 #include <QCloseEvent>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -159,13 +161,15 @@ void OctMainWindow::buildUi() {
     leftPanel->setMaximumWidth(420);
     rootLayout->addWidget(leftPanel);
 
-    // --- Right: live B-scan ----------------------------------------------
     imageLabel_ = new QLabel(central);
     imageLabel_->setMinimumSize(kMinimumImageWidth, kMinimumImageHeight);
     imageLabel_->setAlignment(Qt::AlignCenter);
     imageLabel_->setText(QStringLiteral("Live B-scan"));
     imageLabel_->setStyleSheet(QStringLiteral("background-color: #101010; color: #808080;"));
-    rootLayout->addWidget(imageLabel_, 1);
+    rootLayout->addWidget(imageLabel_, 7);
+
+    spectrumPlot_ = new SpectrumPlotWidget(central);
+    rootLayout->addWidget(spectrumPlot_, 3);
 
     setCentralWidget(central);
 
@@ -338,6 +342,8 @@ void OctMainWindow::onStart() {
         previewNotificationPending_ = false;
     }
 
+    spectrumPlot_->clear();
+
     // Every callback below runs on the worker thread, so each one only hands
     // over through a queued signal and returns.
     session_->setStateCallback([this](oct::OctSessionState state) {
@@ -439,8 +445,9 @@ void OctMainWindow::onPreviewReady() {
     const QPixmap pixmap = QPixmap::fromImage(image);
 
     previewsDisplayed_++;
-    imageLabel_->setPixmap(pixmap.scaled(imageLabel_->size(), Qt::KeepAspectRatio,
-        Qt::FastTransformation));
+    imageLabel_->setPixmap(pixmap.scaled(imageLabel_->size(), Qt::KeepAspectRatio, Qt::FastTransformation));
+
+    spectrumPlot_->setSpectrum(frame->rawSpectrum, frame->spectrumALine);
 }
 
 void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
@@ -479,8 +486,8 @@ void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
         "  conversion mean: %4 ms / preview\n"
         "  D2H mean: %5 ms / preview\n"
         "  D2H max:  %6 ms\n"
-        "  host frame mean: %7 ms\n"
-        "  host frame max:  %8 ms")
+        "  host prep mean: %7 ms\n"
+        "  host prep max:  %8 ms")
         .arg(stats.previewsGenerated)
         .arg(previewsDisplayed_)
         .arg(previewsReplaced_)
@@ -518,6 +525,8 @@ void OctMainWindow::onSessionFinished(QString error) {
         latestPreview_.reset();
         previewNotificationPending_ = false;
     }
+
+    spectrumPlot_->clear();
 
     captureEnabledForRun_ = false;
     setControlState(oct::OctControlState::Idle);

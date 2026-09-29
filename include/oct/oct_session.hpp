@@ -85,7 +85,6 @@ struct OctSessionStats {
     double previewDownloadMeanMs = 0.0;
     double previewDownloadMaxMs = 0.0;
 
-    // Accounts for building the owned frame: allocation, vector sizing, and the one host-to-host copy.
     double previewHostFrameMeanMs = 0.0;
     double previewHostFrameMaxMs = 0.0;
 

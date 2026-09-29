@@ -147,6 +147,115 @@ void testOwnedFrameIsIndependent() {
     CHECK(static_cast<const void*>(frame->pixels.data()) != static_cast<const void*>(source.data()));
 }
 
+// --- Raw spectrum carried with the preview ----------------------------------
+
+// The acquisition frame the session copies from: activeLines imaging rows
+// followed by flyback rows, laid out raw[aLine * spectralSamples + k].
+constexpr std::size_t kSpectrumSpectralSamples = 8;
+constexpr std::size_t kSpectrumActiveLines = 6;
+constexpr std::size_t kSpectrumFlybackLines = 3;
+
+std::vector<std::uint16_t> makeAcquisitionFrame() {
+    const std::size_t physicalLines = kSpectrumActiveLines + kSpectrumFlybackLines;
+    std::vector<std::uint16_t> frame(physicalLines * kSpectrumSpectralSamples, 0);
+
+    for (std::size_t line = 0; line < physicalLines; line++) {
+        for (std::size_t k = 0; k < kSpectrumSpectralSamples; k++) {
+            // Active rows are 100*line + k. Flyback rows get a value no
+            // active row can take, so contamination is obvious.
+            frame[line * kSpectrumSpectralSamples + k] = (line >= kSpectrumActiveLines)
+                ? static_cast<std::uint16_t>(60000 + line)
+                : static_cast<std::uint16_t>(100 * line + k);
+        }
+    }
+
+    return frame;
+}
+
+void testSpectrumSelectionAndOffset() {
+    std::vector<std::uint16_t> acquisition = makeAcquisitionFrame();
+
+    // Exactly what OctSession computes.
+    const std::size_t spectrumALine = kSpectrumActiveLines / 2;
+    CHECK(spectrumALine == 3);
+    // Never a flyback row, for any valid non-zero activeLines.
+    CHECK(spectrumALine < kSpectrumActiveLines);
+
+    const std::uint16_t* const spectrumSource =
+        acquisition.data() + spectrumALine * kSpectrumSpectralSamples;
+
+    std::vector<std::uint8_t> pixels(4, 0);
+    const auto frame = oct::makeOctPreviewFrame(pixels.data(), 2, 2,
+        spectrumSource, kSpectrumSpectralSamples, spectrumALine);
+
+    CHECK(frame->spectrumALine == spectrumALine);
+    CHECK(frame->rawSpectrum.size() == kSpectrumSpectralSamples);
+
+    // The offset really is spectrumALine * spectralSamples.
+    bool matchesRow = true;
+    bool flybackFree = true;
+    for (std::size_t k = 0; k < kSpectrumSpectralSamples; k++) {
+        if (frame->rawSpectrum[k] != static_cast<std::uint16_t>(100 * spectrumALine + k)) {
+            matchesRow = false;
+        }
+        if (frame->rawSpectrum[k] >= 60000) {
+            flybackFree = false;
+        }
+    }
+    CHECK(matchesRow);
+    CHECK(flybackFree);
+
+    // The centre rule never selects flyback, whatever the geometry.
+    const std::size_t activeLineCounts[] = {1, 2, 3, 1024, 1025};
+    for (const std::size_t activeLines : activeLineCounts) {
+        CHECK(activeLines / 2 < activeLines);
+    }
+}
+
+void testSpectrumIsOwned() {
+    // The DMA ring slot may be reused the moment the frame is built, so the
+    // frame must not alias it.
+    std::vector<std::uint16_t> acquisition = makeAcquisitionFrame();
+    const std::size_t spectrumALine = kSpectrumActiveLines / 2;
+    const std::uint16_t* const spectrumSource =
+        acquisition.data() + spectrumALine * kSpectrumSpectralSamples;
+
+    std::vector<std::uint8_t> pixels(4, 0);
+    const auto frame = oct::makeOctPreviewFrame(pixels.data(), 2, 2,
+        spectrumSource, kSpectrumSpectralSamples, spectrumALine);
+
+    // Overwrite exactly as the next DMA frame into this slot would.
+    for (std::size_t i = 0; i < acquisition.size(); i++) {
+        acquisition[i] = 4242;
+    }
+
+    bool unchanged = true;
+    for (std::size_t k = 0; k < kSpectrumSpectralSamples; k++) {
+        if (frame->rawSpectrum[k] != static_cast<std::uint16_t>(100 * spectrumALine + k)) {
+            unchanged = false;
+        }
+    }
+    CHECK(unchanged);
+
+    // Separate storage, not a view into the ring.
+    CHECK(static_cast<const void*>(frame->rawSpectrum.data()) !=
+          static_cast<const void*>(acquisition.data()));
+}
+
+void testFrameWithoutSpectrum() {
+    // A frame built without a spectrum is valid and simply carries none,
+    // which is what the widget shows as the waiting state.
+    std::vector<std::uint8_t> pixels(4, 0);
+    const auto frame = oct::makeOctPreviewFrame(pixels.data(), 2, 2);
+
+    CHECK(frame->rawSpectrum.empty());
+    CHECK(frame->spectrumALine == 0);
+
+    // A non-zero count with no source is a mistake, not an empty spectrum.
+    CHECK_THROWS(oct::makeOctPreviewFrame(pixels.data(), 2, 2, nullptr, 8, 3),
+                 "spectrum source must not be null");
+}
+
 void testOwnedFrameValidation() {
     std::vector<std::uint8_t> source(4, 0);
     CHECK_THROWS(oct::makeOctPreviewFrame(nullptr, 2, 2), "must not be null");
@@ -306,6 +415,9 @@ int main() {
     testOwnedFrameGeometry();
     testOwnedFrameIsIndependent();
     testOwnedFrameValidation();
+    testSpectrumSelectionAndOffset();
+    testSpectrumIsOwned();
+    testFrameWithoutSpectrum();
 
     if (!cudaDeviceUsable()) {
         std::printf("note: no usable CUDA device, GPU preview tests skipped "

@@ -437,10 +437,14 @@ void OctSession::run() {
             }
 
             if (previewCallback_) {
-                // One host-to-host copy, into a frame the frontend owns.
+                const std::size_t spectrumALine = config_.activeLines / 2;
+                const std::uint16_t* const spectrumSource =
+                    acquired.frame.data() + spectrumALine * config_.spectralSamples;
+
                 const auto copyStart = std::chrono::steady_clock::now();
                 const PreviewFramePtr frame = makeOctPreviewFrame(previewDownloadPixels,
-                    pipeline.previewWidth(), pipeline.previewHeight());
+                    pipeline.previewWidth(), pipeline.previewHeight(),
+                    spectrumSource, config_.spectralSamples, spectrumALine);
                 const auto copyEnd = std::chrono::steady_clock::now();
 
                 const double hostFrameMs =

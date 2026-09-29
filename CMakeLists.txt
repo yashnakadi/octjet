@@ -214,6 +214,8 @@ if(OCT_ENABLE_BITFLOW AND OCT_ENABLE_MCC)
       apps/oct_gui.cpp
       apps/oct_main_window.cpp
       apps/oct_main_window.hpp
+      apps/spectrum_plot_widget.cpp
+      apps/spectrum_plot_widget.hpp
     )
 
     # OctMainWindow uses Q_OBJECT, so it needs moc.

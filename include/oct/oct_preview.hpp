@@ -15,8 +15,8 @@ namespace oct {
 
 // Makes a separate 8-bit copy for a GUI to draw.
 
-constexpr float kPreviewMinDb = 35.0f;
-constexpr float kPreviewMaxDb = 70.0f;
+constexpr float kPreviewMinDb = 25.0f;
+constexpr float kPreviewMaxDb = 80.0f;
 
 inline std::uint8_t previewPixelFromDb(float valueDb, float minDb, float maxDb) {
     const float scale = 255.0f / (maxDb - minDb);
@@ -79,12 +79,17 @@ struct OctPreviewFrame {
     std::size_t height = 0;
     std::size_t bytesPerLine = 0;
     std::vector<std::uint8_t> pixels;
+
+    // One raw camera spectrum.
+    std::vector<std::uint16_t> rawSpectrum;
+    // Which active A-line rawSpectrum was taken from.
+    std::size_t spectrumALine = 0;
 };
 
-// Copies a freshly downloaded preview into an independently owned frame. The
-// source may be reused the moment this returns.
 inline std::shared_ptr<const OctPreviewFrame> makeOctPreviewFrame(const std::uint8_t* source,
-    std::size_t width, std::size_t height) {
+    std::size_t width, std::size_t height,
+    const std::uint16_t* spectrumSource = nullptr, std::size_t spectrumSampleCount = 0,
+    std::size_t spectrumALine = 0) {
     if (source == nullptr) {
         throw ProcessingError("preview source must not be null");
     }
@@ -93,12 +98,24 @@ inline std::shared_ptr<const OctPreviewFrame> makeOctPreviewFrame(const std::uin
         throw ProcessingError("preview dimensions must be non-zero");
     }
 
+    if (spectrumSampleCount != 0 && spectrumSource == nullptr) {
+        throw ProcessingError("preview spectrum source must not be null");
+    }
+
     auto frame = std::make_shared<OctPreviewFrame>();
     frame->width = width;
     frame->height = height;
     frame->bytesPerLine = width;
     frame->pixels.resize(width * height);
     std::memcpy(frame->pixels.data(), source, frame->pixels.size());
+
+    frame->spectrumALine = spectrumALine;
+    if (spectrumSampleCount != 0) {
+        frame->rawSpectrum.resize(spectrumSampleCount);
+        std::memcpy(frame->rawSpectrum.data(), spectrumSource,
+            spectrumSampleCount * sizeof(std::uint16_t));
+    }
+
     return frame;
 }
 

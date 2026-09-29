@@ -13,6 +13,7 @@
 
 class QCloseEvent;
 class QLabel;
+class SpectrumPlotWidget;
 class QLineEdit;
 class QPushButton;
 
@@ -75,6 +76,7 @@ private:
 
     // Display and status.
     QLabel* imageLabel_ = nullptr;
+    SpectrumPlotWidget* spectrumPlot_ = nullptr;
     QLabel* statusLabel_ = nullptr;
     QLabel* processingLabel_ = nullptr;
     QLabel* previewLabel_ = nullptr;
