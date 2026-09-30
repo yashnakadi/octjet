@@ -66,8 +66,8 @@ bool cudaDeviceUsable() {
 // --- Host pixel policy, needs no device ---------------------------------
 
 void testPixelPolicy() {
-    const float minDb = oct::kPreviewMinDb;   // 35
-    const float maxDb = oct::kPreviewMaxDb;   // 70
+    const float minDb = oct::kPreviewMinDb;
+    const float maxDb = oct::kPreviewMaxDb;
 
     // Endpoints.
     CHECK(oct::previewPixelFromDb(minDb, minDb, maxDb) == 0);
@@ -83,14 +83,19 @@ void testPixelPolicy() {
     // NaN must land on 0, not an arbitrary byte.
     CHECK(oct::previewPixelFromDb(std::numeric_limits<float>::quiet_NaN(), minDb, maxDb) == 0);
 
-    // Midpoint: 52.5 dB is half of a 35..70 range, so 127 after truncation.
-    CHECK(oct::previewPixelFromDb(52.5f, minDb, maxDb) == 127);
+    // Midpoint of the configured range, so 127 after truncation.
+    const float midDb = minDb + (maxDb - minDb) * 0.5f;
+    CHECK(oct::previewPixelFromDb(midDb, minDb, maxDb) == 127);
 
-    // Monotonic across the range.
+    // Monotonic across the range. The step is derived from the configured
+    // range rather than assumed, so changing kPreviewMinDb/kPreviewMaxDb
+    // cannot silently leave this loop stopping short of full scale.
+    constexpr int kSteps = 550;
     bool nonDecreasing = true;
     int previous = -1;
-    for (int i = 0; i <= 350; i++) {
-        const float valueDb = minDb + static_cast<float>(i) * 0.1f;
+    for (int i = 0; i <= kSteps; i++) {
+        const float valueDb =
+            minDb + (maxDb - minDb) * static_cast<float>(i) / static_cast<float>(kSteps);
         const int pixel = oct::previewPixelFromDb(valueDb, minDb, maxDb);
         if (pixel < previous) {
             nonDecreasing = false;
@@ -98,6 +103,7 @@ void testPixelPolicy() {
         previous = pixel;
     }
     CHECK(nonDecreasing);
+    // The loop ends exactly at maxDb, which is full scale.
     CHECK(previous == 255);
 }
 

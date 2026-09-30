@@ -41,6 +41,8 @@ void validateOctSessionConfig(const OctSessionConfig& config);
 
 RawCapturePlan capturePlanFor(const OctSessionConfig& config);
 
+double amortizedPreviewConversionMeanMs(double totalPreviewConversionMs, std::uint64_t processedBScans);
+
 // False when volumesToSave == 0.
 bool rawCaptureEnabled(const OctSessionConfig& config);
 
@@ -74,9 +76,11 @@ struct OctSessionStats {
     double spectralPreprocessingMeanMs = 0.0;
     double fftMeanMs = 0.0;
     double imageFormationMeanMs = 0.0;
-    // GPU reconstruction mean which is the total of four stages above.
-    // Does not include preview conversion and the preview download.
+    // The total of the four stages above.
+    // Excludes preview conversion and the preview download.
     double gpuPipelineMeanMs = 0.0;
+
+    double previewConversionAmortizedMeanMs = 0.0;
 
     std::uint64_t previewsGenerated = 0;
     std::uint64_t intervalPreviews = 0;
@@ -90,6 +94,23 @@ struct OctSessionStats {
 
     // GPU preview conversion.
     double previewConversionMeanMs = 0.0;
+
+    double gpuProcessingMeanMs() const noexcept {
+        return gpuPipelineMeanMs + previewConversionAmortizedMeanMs;
+    }
+
+    // Processing capacity implied by the mean worker-thread wall-clock latency.
+    // NOT the camera acquisition rate, and not a display frame rate.
+    double cpuProcessingRateBScansPerSecond() const noexcept {
+        return (processingMeanMs > 0.0) ? (1000.0 / processingMeanMs) : 0.0;
+    }
+
+    // Processing capacity implied by GPU computation alone. Same caveat: a
+    // capacity, not a measured throughput.
+    double gpuProcessingRateBScansPerSecond() const noexcept {
+        const double meanMs = gpuProcessingMeanMs();
+        return (meanMs > 0.0) ? (1000.0 / meanMs) : 0.0;
+    }
 
     // Only populated while the scan is running.
     bool mccStatusValid = false;

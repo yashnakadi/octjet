@@ -67,6 +67,15 @@ RawCapturePlan capturePlanFor(const OctSessionConfig& config) {
     return makeRawCapturePlan(config.volumesToSave, config.bScansPerVolume, config.activeLines, config.spectralSamples);
 }
 
+double amortizedPreviewConversionMeanMs(double totalPreviewConversionMs,
+    std::uint64_t processedBScans) {
+    if (processedBScans == 0) {
+        return 0.0;
+    }
+
+    return totalPreviewConversionMs / static_cast<double>(processedBScans);
+}
+
 double percentileMs(const std::vector<double>& sortedSamples, double fraction) {
     if (sortedSamples.empty()) {
         return 0.0;

@@ -44,6 +44,12 @@ void checkThrowsContaining(Fn&& fn, const char* needle, int line) {
 #define CHECK_THROWS(expr, needle) \
     checkThrowsContaining([&] { (void)(expr); }, needle, __LINE__)
 
+// Derived timing values are doubles, so exact equality is only safe where a
+// value is a literal that was stored and read back unchanged.
+bool nearlyEqual(double a, double b, double tolerance = 1e-9) {
+    return std::fabs(a - b) <= tolerance;
+}
+
 // A real directory, because the configuration now requires one that exists.
 const std::filesystem::path& outputDirectory() {
     static const std::filesystem::path directory = [] {
@@ -256,6 +262,76 @@ void testCaptureConfiguration() {
     CHECK(plan.activeLines < oct::scanCycleSamples(scan));
 }
 
+// GPU processing, its amortized preview share, and the two derived rates.
+// All pure arithmetic on OctSessionStats, so it runs anywhere.
+void testDerivedProcessingMetrics() {
+    // The amortized share uses the real counts, never an assumed 1-in-10.
+    // 0.232 ms/preview x 100 previews = 23.2 ms over 1000 B-scans.
+    CHECK(nearlyEqual(oct::amortizedPreviewConversionMeanMs(0.232 * 100.0, 1000), 0.0232));
+
+    // A different cadence must give a different answer from the same mean.
+    CHECK(nearlyEqual(oct::amortizedPreviewConversionMeanMs(0.232 * 25.0, 1000), 0.0058));
+    CHECK(nearlyEqual(oct::amortizedPreviewConversionMeanMs(0.232 * 500.0, 1000), 0.116));
+
+    // No frames processed: no division.
+    CHECK(oct::amortizedPreviewConversionMeanMs(12.5, 0) == 0.0);
+    CHECK(oct::amortizedPreviewConversionMeanMs(0.0, 1000) == 0.0);
+
+    oct::OctSessionStats stats;
+    stats.processingMeanMs = 0.930;
+    stats.gpuPipelineMeanMs = 0.483;
+    stats.previewConversionMeanMs = 0.232;
+    stats.previewConversionAmortizedMeanMs =
+        oct::amortizedPreviewConversionMeanMs(0.232 * 100.0, 1000);
+    // Present, and must not influence GPU processing.
+    stats.previewDownloadMeanMs = 0.110;
+    stats.previewDownloadMaxMs = 0.180;
+    stats.previewHostFrameMeanMs = 0.210;
+
+    // GPU processing = reconstruction + amortized preview conversion.
+    CHECK(nearlyEqual(stats.gpuProcessingMeanMs(), 0.5062));
+
+    // The D2H figure is excluded: changing it changes nothing.
+    const double before = stats.gpuProcessingMeanMs();
+    stats.previewDownloadMeanMs = 99.0;
+    stats.previewDownloadMaxMs = 120.0;
+    stats.previewHostFrameMeanMs = 50.0;
+    CHECK(stats.gpuProcessingMeanMs() == before);
+
+    // Rates: 1000 / mean, in B-scans per second.
+    CHECK(std::fabs(stats.cpuProcessingRateBScansPerSecond() - 1075.2688) < 0.001);
+    CHECK(std::fabs(stats.gpuProcessingRateBScansPerSecond() - 1975.5038) < 0.001);
+
+    // The stage breakdown is untouched by any of this.
+    CHECK(stats.gpuPipelineMeanMs == 0.483);
+    CHECK(stats.previewConversionMeanMs == 0.232);
+}
+
+void testDerivedMetricsHandleZero() {
+    // Before any frame has been processed nothing may divide by zero or
+    // produce an infinity.
+    const oct::OctSessionStats empty;
+    CHECK(empty.previewConversionAmortizedMeanMs == 0.0);
+    CHECK(empty.gpuProcessingMeanMs() == 0.0);
+    CHECK(empty.cpuProcessingRateBScansPerSecond() == 0.0);
+    CHECK(empty.gpuProcessingRateBScansPerSecond() == 0.0);
+    CHECK(std::isfinite(empty.cpuProcessingRateBScansPerSecond()));
+    CHECK(std::isfinite(empty.gpuProcessingRateBScansPerSecond()));
+
+    // Reconstruction timed but no preview yet: GPU processing is just
+    // reconstruction, and the rate follows from it.
+    oct::OctSessionStats noPreview;
+    noPreview.gpuPipelineMeanMs = 0.5;
+    CHECK(noPreview.gpuProcessingMeanMs() == 0.5);
+    CHECK(nearlyEqual(noPreview.gpuProcessingRateBScansPerSecond(), 2000.0));
+
+    // Wall-clock not yet measured, GPU measured: each rate is independent.
+    oct::OctSessionStats gpuOnly;
+    gpuOnly.gpuPipelineMeanMs = 0.25;
+    CHECK(gpuOnly.cpuProcessingRateBScansPerSecond() == 0.0);
+    CHECK(nearlyEqual(gpuOnly.gpuProcessingRateBScansPerSecond(), 4000.0));
+}
+
 void testStageTimingDefaults() {
     const oct::OctSessionStats stats;
 
@@ -336,6 +412,8 @@ int main() {
     testAcquisitionGeometryEnforced();
     testVolumeConfiguration();
     testCaptureConfiguration();
+    testDerivedProcessingMetrics();
+    testDerivedMetricsHandleZero();
     testStageTimingDefaults();
     testPercentiles();
 

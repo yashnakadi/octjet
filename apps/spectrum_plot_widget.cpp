@@ -14,7 +14,7 @@ const QColor kTrace(0x40, 0xC0, 0x60);
 
 constexpr int kMarginLeft = 8;
 constexpr int kMarginRight = 8;
-constexpr int kMarginTop = 44;
+constexpr int kMarginTop = 62;
 constexpr int kMarginBottom = 26;
 
 constexpr int kMinimumWidth = 220;
@@ -56,7 +56,7 @@ void SpectrumPlotWidget::paintEvent(QPaintEvent* event) {
         return;
     }
 
-    // Autoscaled to this spectrum.
+    // The real peak reported as measured not clamped to 1023.
     std::uint16_t maximum = 0;
     for (std::size_t i = 0; i < samples_.size(); i++) {
         if (samples_[i] > maximum) {
@@ -64,16 +64,17 @@ void SpectrumPlotWidget::paintEvent(QPaintEvent* event) {
         }
     }
 
-    // A little headroom
-    const double scaleMaximum = (maximum == 0) ? 1.0 : static_cast<double>(maximum) * 1.05;
-
+    const int textWidth = width() - kMarginLeft - kMarginRight;
     painter.setPen(kText);
-    painter.drawText(QRect(kMarginLeft, 4, width() - kMarginLeft - kMarginRight, 16),
+    painter.drawText(QRect(kMarginLeft, 4, textWidth, 16),
         Qt::AlignLeft | Qt::AlignVCenter,
         QStringLiteral("Raw spectrum — A-line %1").arg(aLine_));
-    painter.drawText(QRect(kMarginLeft, 21, width() - kMarginLeft - kMarginRight, 16),
+    painter.drawText(QRect(kMarginLeft, 21, textWidth, 16),
         Qt::AlignLeft | Qt::AlignVCenter,
-        QStringLiteral("Raw intensity, peak %1").arg(maximum));
+        QStringLiteral("Raw camera value (10-bit)"));
+    painter.drawText(QRect(kMarginLeft, 38, textWidth, 16),
+        Qt::AlignLeft | Qt::AlignVCenter,
+        QStringLiteral("Peak %1 / %2").arg(maximum).arg(kRawSpectrumMax));
 
     const QRect plotArea(kMarginLeft, kMarginTop,
         width() - kMarginLeft - kMarginRight, height() - kMarginTop - kMarginBottom);
@@ -92,15 +93,15 @@ void SpectrumPlotWidget::paintEvent(QPaintEvent* event) {
 
     const double lastIndex = (samples_.size() > 1) ? static_cast<double>(samples_.size() - 1) : 1.0;
     const double plotLeft = plotArea.left();
+    const double plotTop = plotArea.top();
     const double plotBottom = plotArea.bottom();
     const double plotWidth = plotArea.width();
-    const double plotHeight = plotArea.height();
 
     QPolygonF trace;
     trace.reserve(static_cast<int>(samples_.size()));
     for (std::size_t i = 0; i < samples_.size(); i++) {
         const double x = plotLeft + (static_cast<double>(i) / lastIndex) * plotWidth;
-        const double y = plotBottom - (static_cast<double>(samples_[i]) / scaleMaximum) * plotHeight;
+        const double y = rawSpectrumPlotY(samples_[i], plotTop, plotBottom);
         trace.append(QPointF(x, y));
     }
 

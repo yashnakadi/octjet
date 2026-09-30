@@ -298,6 +298,9 @@ void OctSession::run() {
                 intervalPreviewConversionSumMs_ / static_cast<double>(intervalTimedPreviews_);
         }
 
+        stats.previewConversionAmortizedMeanMs =
+            amortizedPreviewConversionMeanMs(intervalPreviewConversionSumMs_, intervalTimedFrames_);
+
         stats.previewsGenerated = previewsGenerated_;
         stats.intervalPreviews = intervalPreviews_;
         if (intervalPreviews_ > 0) {
@@ -550,10 +553,15 @@ void OctSession::run() {
     }
 
     setState(OctSessionState::Stopped);
+    const double runMeanMs =
+        (processedFrames_ == 0) ? 0.0 : runProcessingSumMs_ / static_cast<double>(processedFrames_);
+    // A processing capacity implied by the mean latency, not the camera rate.
+    const double runRate = (runMeanMs > 0.0) ? (1000.0 / runMeanMs) : 0.0;
+
     log(OctLogLevel::Info, "stopped after " + std::to_string(processedFrames_) + " frames (" +
         std::to_string(droppedFrames_) + " missed), processing mean " +
-        toString((processedFrames_ == 0) ? 0.0 : runProcessingSumMs_ / static_cast<double>(processedFrames_), 2) +
-        " ms, max " + toString(runProcessingMaxMs_, 2) + " ms");
+        toString(runMeanMs, 2) + " ms (" + toString(runRate, 0) + " B-scans/s), max " +
+        toString(runProcessingMaxMs_, 2) + " ms");
 }
 
 } // namespace oct
