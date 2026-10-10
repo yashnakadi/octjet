@@ -149,6 +149,8 @@ std::string buildCaptureMetadataJson(const RawCaptureMetadata& metadata) {
     json += "  \"raw_filename\": " + jsonString(metadata.rawFilename) + ",\n";
 
     json += "  \"volumes\": " + std::to_string(metadata.volumes) + ",\n";
+    json += "  \"y_steps_per_volume\": " + std::to_string(metadata.yStepsPerVolume) + ",\n";
+    json += "  \"b_scans_per_y_step\": " + std::to_string(metadata.bScansPerYStep) + ",\n";
     json += "  \"b_scans_per_volume\": " + std::to_string(metadata.bScansPerVolume) + ",\n";
     json += "  \"total_b_scans\": " + std::to_string(metadata.totalBScans) + ",\n";
 

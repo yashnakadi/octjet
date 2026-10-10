@@ -42,6 +42,7 @@ signals:
     void sessionFinished(QString error);
 
 private slots:
+    void onYStepsChanged();
     void onBrowse();
     void onBrowseOutput();
     void onStart();
@@ -63,7 +64,8 @@ private:
     QLineEdit* xMinEdit_ = nullptr;
     QLineEdit* xMaxEdit_ = nullptr;
     QLineEdit* yAmplitudeEdit_ = nullptr;
-    QLineEdit* bScansPerVolumeEdit_ = nullptr;
+    QLineEdit* yStepsPerVolumeEdit_ = nullptr;
+    QLineEdit* bScansPerYStepEdit_ = nullptr;
     QLineEdit* flybackSamplesEdit_ = nullptr;
     QLineEdit* volumesToSaveEdit_ = nullptr;
     QLineEdit* outputDirectoryEdit_ = nullptr;
@@ -110,6 +112,7 @@ private:
     bool readConfig(oct::OctSessionConfig& config, QString& error) const;
     void setControlState(oct::OctControlState state);
     void setConfigEnabled(bool enabled);
+    void applyYStepRule(bool configurationEnabled);
     void setStatus(const QString& text);
     void showMessage(const QString& text, bool warning);
     void joinWorker();

@@ -11,6 +11,8 @@ namespace oct {
 // Sizes of one capture, all overflow-checked at construction.
 struct RawCapturePlan {
     std::size_t volumes = 0;
+    // Every B-scan in one volume, repeats at a Y step included. This is the
+    // volume boundary the capture aligns to, never the Y-step count.
     std::size_t bScansPerVolume = 0;
     std::size_t activeLines = 0;
     std::size_t spectralSamples = 0;

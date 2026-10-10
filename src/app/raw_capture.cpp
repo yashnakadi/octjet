@@ -22,6 +22,7 @@ std::size_t checkedMultiply(std::size_t a, std::size_t b, const char* what) {
 
 } // namespace
 
+// bScansPerVolume = yStepsPerVolume * bScansPerYStep
 RawCapturePlan makeRawCapturePlan(std::size_t volumes, std::size_t bScansPerVolume,
     std::size_t activeLines, std::size_t spectralSamples) {
     if (volumes == 0) {

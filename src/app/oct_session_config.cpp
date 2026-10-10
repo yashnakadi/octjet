@@ -14,6 +14,22 @@
 
 namespace oct {
 
+GalvoScanParameters galvoScanFor(const OctSessionConfig& config) {
+    GalvoScanParameters scan;
+    scan.activeLines = config.activeLines;
+    scan.flybackSamples = config.flybackSamples;
+    scan.xMinVolts = config.xMinVolts;
+    scan.xMaxVolts = config.xMaxVolts;
+    scan.yAmplitudeVolts = config.yAmplitudeVolts;
+    scan.yStepsPerVolume = config.yStepsPerVolume;
+    scan.bScansPerYStep = config.bScansPerYStep;
+    return scan;
+}
+
+std::size_t totalBScansPerVolume(const OctSessionConfig& config) {
+    return totalBScansPerVolume(galvoScanFor(config));
+}
+
 void validateOctSessionConfig(const OctSessionConfig& config) {
     if (config.calibrationPath.empty()) {
         throw ProcessingError("a calibration file path is required");
@@ -23,15 +39,10 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
         throw ProcessingError("dispersion coefficients must be finite");
     }
 
-    GalvoScanParameters scan;
-    scan.activeLines = config.activeLines;
-    scan.flybackSamples = config.flybackSamples;
-    scan.xMinVolts = config.xMinVolts;
-    scan.xMaxVolts = config.xMaxVolts;
-    scan.yAmplitudeVolts = config.yAmplitudeVolts;
-    scan.bScansPerVolume = config.bScansPerVolume;
+    const GalvoScanParameters scan = galvoScanFor(config);
 
-    // Rejects bScansPerVolume == 0
+    // Rejects yStepsPerVolume == 0, bScansPerYStep == 0, repeats at a single
+    // Y step, and either product overflowing.
     const std::size_t cycleSamples = scanCycleSamples(scan);
     (void)volumeSampleCount(scan);
 
@@ -44,7 +55,8 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
     }
 
     if (rawCaptureEnabled(config)) {
-        (void)makeRawCapturePlan(config.volumesToSave, config.bScansPerVolume, config.activeLines, config.spectralSamples);
+        (void)makeRawCapturePlan(config.volumesToSave, totalBScansPerVolume(config),
+            config.activeLines, config.spectralSamples);
 
         if (config.outputDirectory.empty()) {
             throw ProcessingError("an output directory is required for raw capture");
@@ -64,7 +76,8 @@ bool rawCaptureEnabled(const OctSessionConfig& config) {
 
 // Defined here rather than in oct_session.cpp so a frontend can size the capture
 RawCapturePlan capturePlanFor(const OctSessionConfig& config) {
-    return makeRawCapturePlan(config.volumesToSave, config.bScansPerVolume, config.activeLines, config.spectralSamples);
+    return makeRawCapturePlan(config.volumesToSave, totalBScansPerVolume(config),
+        config.activeLines, config.spectralSamples);
 }
 
 double amortizedPreviewConversionMeanMs(double totalPreviewConversionMs,

@@ -476,16 +476,30 @@ void testRampReachesTheScanStart() {
 
 // --- Volumetric Y stepping ----------------------------------------------
 
-oct::GalvoScanParameters volumeScan(std::size_t bScansPerVolume) {
+// N unique Y steps with one B-scan each, which is what "N B-scans per
+// volume" used to mean. The assertions below are therefore unchanged, and
+// they double as the backward-equivalence check.
+oct::GalvoScanParameters volumeScan(std::size_t yStepsPerVolume) {
     oct::GalvoScanParameters scan = testedScan();
-    scan.bScansPerVolume = bScansPerVolume;
+    scan.yStepsPerVolume = yStepsPerVolume;
+    scan.bScansPerYStep = 1;
+    return scan;
+}
+
+// N Y steps with R repeated B-scans at each.
+oct::GalvoScanParameters repeatedScan(std::size_t yStepsPerVolume, std::size_t bScansPerYStep) {
+    oct::GalvoScanParameters scan = testedScan();
+    scan.yStepsPerVolume = yStepsPerVolume;
+    scan.bScansPerYStep = bScansPerYStep;
     return scan;
 }
 
 // A. The default must reproduce the pre-volumetric waveform exactly.
 void testSingleBScanIsLegacy() {
     const oct::GalvoScanParameters scan = testedScan();
-    CHECK(scan.bScansPerVolume == 1);                    // default
+    CHECK(scan.yStepsPerVolume == 1);                    // default
+    CHECK(scan.bScansPerYStep == 1);                     // default
+    CHECK(oct::totalBScansPerVolume(scan) == 1);
     CHECK(oct::scanCycleSamples(scan) == 1174);
     CHECK(oct::volumeSampleCount(scan) == 1174);         // one B-scan is the whole waveform
 
@@ -513,10 +527,19 @@ void testSingleBScanIsLegacy() {
 
 // B. Zero is rejected; there is no separate enable flag.
 void testZeroBScansRejected() {
-    CHECK_THROWS(oct::scanCycleSamples(volumeScan(0)), "at least 1 B-scan per volume");
-    CHECK_THROWS(oct::volumeSampleCount(volumeScan(0)), "at least 1 B-scan per volume");
-    CHECK_THROWS(oct::buildGalvoYWaveform(volumeScan(0)), "at least 1 B-scan per volume");
-    CHECK_THROWS(oct::galvoYPosition(volumeScan(0), 0), "at least 1 B-scan per volume");
+    CHECK_THROWS(oct::scanCycleSamples(volumeScan(0)), "at least 1 Y step per volume");
+    CHECK_THROWS(oct::volumeSampleCount(volumeScan(0)), "at least 1 Y step per volume");
+    CHECK_THROWS(oct::buildGalvoYWaveform(volumeScan(0)), "at least 1 Y step per volume");
+    CHECK_THROWS(oct::galvoYPosition(volumeScan(0), 0), "at least 1 Y step per volume");
+
+    // F. Zero repeats is equally invalid.
+    CHECK_THROWS(oct::scanCycleSamples(repeatedScan(4, 0)), "at least 1 B-scan per Y step");
+    CHECK_THROWS(oct::totalBScansPerVolume(repeatedScan(4, 0)), "at least 1 B-scan per Y step");
+    CHECK_THROWS(oct::buildGalvoYWaveform(repeatedScan(4, 0)), "at least 1 B-scan per Y step");
+
+    // E. A single Y step cannot repeat: there is nothing to repeat at.
+    CHECK_THROWS(oct::totalBScansPerVolume(repeatedScan(1, 2)), "single Y step cannot repeat");
+    CHECK_THROWS(oct::buildGalvoYWaveform(repeatedScan(1, 3)), "single Y step cannot repeat");
 }
 
 // C and D. Position spacing, endpoints included.
@@ -538,6 +561,131 @@ void testYPositions() {
     }
 
     CHECK_THROWS(oct::galvoYPosition(five, 5), "outside the volume");
+}
+
+// A. The new model reproduces the old one exactly when there are no repeats.
+// "B-scans per volume = 4" becomes "4 Y steps x 1 B-scan per step".
+void testBackwardEquivalence() {
+    const oct::GalvoScanParameters scan = repeatedScan(4, 1);
+    CHECK(oct::totalBScansPerVolume(scan) == 4);
+    CHECK(oct::volumeSampleCount(scan) == 4 * 1174);
+
+    // One Y step per B-scan, so the index mapping is the identity.
+    for (std::size_t b = 0; b < 4; b++) {
+        CHECK(oct::yStepForBScan(scan, b) == b);
+        CHECK(oct::repeatForBScan(scan, b) == 0);
+    }
+
+    // Same Y sequence the pre-refactor waveform produced.
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+    CHECK(y[0] == -1.0);
+    CHECK(y[1 * 1174] == -1.0 + 2.0 / 3.0);
+    CHECK(y[2 * 1174] == -1.0 + 4.0 / 3.0);
+    CHECK(y[3 * 1174] == 1.0);
+}
+
+// B and C. The index mapping for repeated steps.
+void testYStepIndexMapping() {
+    // Y steps = 3, B-scans per Y step = 2 -> 0,0,1,1,2,2
+    const oct::GalvoScanParameters threeByTwo = repeatedScan(3, 2);
+    CHECK(oct::totalBScansPerVolume(threeByTwo) == 6);
+
+    const std::size_t expectedStep[] = {0, 0, 1, 1, 2, 2};
+    const std::size_t expectedRepeat[] = {0, 1, 0, 1, 0, 1};
+    bool mappingCorrect = true;
+    for (std::size_t b = 0; b < 6; b++) {
+        if (oct::yStepForBScan(threeByTwo, b) != expectedStep[b]) { mappingCorrect = false; }
+        if (oct::repeatForBScan(threeByTwo, b) != expectedRepeat[b]) { mappingCorrect = false; }
+    }
+    CHECK(mappingCorrect);
+    CHECK_THROWS(oct::yStepForBScan(threeByTwo, 6), "outside the volume");
+
+    // Y steps = 4, B-scans per Y step = 3 -> 0,0,0,1,1,1,2,2,2,3,3,3
+    const oct::GalvoScanParameters fourByThree = repeatedScan(4, 3);
+    CHECK(oct::totalBScansPerVolume(fourByThree) == 12);
+    bool grouped = true;
+    for (std::size_t b = 0; b < 12; b++) {
+        if (oct::yStepForBScan(fourByThree, b) != b / 3) { grouped = false; }
+        if (oct::repeatForBScan(fourByThree, b) != b % 3) { grouped = false; }
+    }
+    CHECK(grouped);
+}
+
+// B. Repeated B-scans share one Y command, for active samples AND flyback.
+void testRepeatedBScansShareOneY() {
+    const oct::GalvoScanParameters scan = repeatedScan(3, 2);
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+    CHECK(y.size() == 6 * 1174);
+
+    const double yStep[] = {
+        oct::galvoYPosition(scan, 0),
+        oct::galvoYPosition(scan, 1),
+        oct::galvoYPosition(scan, 2),
+    };
+    CHECK(yStep[0] == -1.0);
+    CHECK(yStep[1] == 0.0);
+    CHECK(yStep[2] == 1.0);
+
+    // Y0 Y0 Y1 Y1 Y2 Y2 across the active sweeps.
+    bool activeHeld = true;
+    for (std::size_t b = 0; b < 6; b++) {
+        const double expected = yStep[b / 2];
+        for (std::size_t i = 0; i < 1024; i++) {
+            if (y[b * 1174 + i] != expected) { activeHeld = false; }
+        }
+    }
+    CHECK(activeHeld);
+
+    // The first repeat of each step must not move Y at all, flyback
+    // included: the whole physical B-scan stays on the plane.
+    bool firstRepeatFlat = true;
+    for (std::size_t step = 0; step < 3; step++) {
+        const std::size_t base = (step * 2) * 1174;
+        for (std::size_t i = 0; i < 1174; i++) {
+            if (y[base + i] != yStep[step]) { firstRepeatFlat = false; }
+        }
+    }
+    CHECK(firstRepeatFlat);
+
+    // Y moves only on the last repeat of a step.
+    CHECK(y[1 * 1174 + 1023] == yStep[0]);   // held through the active sweep
+    CHECK(y[1 * 1174 + 1173] == yStep[1]);   // lands on the next step
+    CHECK(y[3 * 1174 + 1173] == yStep[2]);
+    // The final flyback wraps back to the first step.
+    CHECK(y[5 * 1174 + 1173] == yStep[0]);
+}
+
+// D. Two buffered volumes restart at Y step 0 with repeat 0.
+void testVolumeRestart() {
+    const oct::GalvoScanParameters scan = repeatedScan(3, 2);
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+    const std::size_t samples = oct::volumeSampleCount(scan);
+
+    // The MCC repeats the volume buffer, so two volumes are the buffer twice.
+    const std::vector<double> buffer = oct::buildInterleavedScanBuffer(samples, x, y, 2);
+
+    const double expectedY[] = {-1.0, -1.0, 0.0, 0.0, 1.0, 1.0};
+    bool bothVolumes = true;
+    for (std::size_t volume = 0; volume < 2; volume++) {
+        for (std::size_t b = 0; b < 6; b++) {
+            // First active sample of this B-scan, AO channel 1.
+            const std::size_t sample = volume * samples + b * 1174;
+            if (buffer[sample * 2 + 1] != expectedY[b]) { bothVolumes = false; }
+        }
+    }
+    CHECK(bothVolumes);
+}
+
+// G. Either product overflowing is refused before anything is sized from it.
+void testRepeatOverflowRejected() {
+    const std::size_t half = std::numeric_limits<std::size_t>::max() / 2 + 1;
+    CHECK_THROWS(oct::totalBScansPerVolume(repeatedScan(half, 2)), "B-scans per volume overflows");
+    CHECK_THROWS(oct::buildGalvoYWaveform(repeatedScan(half, 2)), "B-scans per volume overflows");
+
+    // The product fits, but multiplying by the cycle length does not.
+    CHECK_THROWS(oct::volumeSampleCount(repeatedScan(half / 1174 + 1, 2)),
+                 "volume sample count overflows");
 }
 
 // I. Waveform size is one whole volume.
@@ -675,7 +823,7 @@ void testVolumeInterleaving() {
 // A volume so large the sample count would overflow is refused.
 void testVolumeOverflowRejected() {
     oct::GalvoScanParameters scan = testedScan();
-    scan.bScansPerVolume = std::numeric_limits<std::size_t>::max();
+    scan.yStepsPerVolume = std::numeric_limits<std::size_t>::max();
     CHECK_THROWS(oct::volumeSampleCount(scan), "volume sample count overflows");
     CHECK_THROWS(oct::buildGalvoXWaveform(scan), "volume sample count overflows");
 }
@@ -707,6 +855,11 @@ int main() {
     testSingleBScanIsLegacy();
     testZeroBScansRejected();
     testYPositions();
+    testBackwardEquivalence();
+    testYStepIndexMapping();
+    testRepeatedBScansShareOneY();
+    testVolumeRestart();
+    testRepeatOverflowRejected();
     testVolumeSize();
     testYHeldDuringActiveScans();
     testYStepsDuringFlyback();

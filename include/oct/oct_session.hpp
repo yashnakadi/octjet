@@ -6,6 +6,7 @@
 #include "oct/processing_error.hpp"
 #include "oct/raw_capture.hpp"
 #include "oct/raw_frame.hpp"
+#include "oct/scan_waveform.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -28,8 +29,12 @@ struct OctSessionConfig {
     double yAmplitudeVolts = 1.0;
     std::size_t flybackSamples = 150;
 
-    // B-scans in one volume
-    std::size_t bScansPerVolume = 1;
+    // Unique Y positions in one volume. 1 is the non-volumetric case.
+    std::size_t yStepsPerVolume = 1;
+
+    // Consecutive B-scans acquired at each Y position.
+    // Must be 1 when yStepsPerVolume is 1.
+    std::size_t bScansPerYStep = 1;
 
     std::size_t volumesToSave = 1;
 
@@ -38,6 +43,10 @@ struct OctSessionConfig {
 };
 
 void validateOctSessionConfig(const OctSessionConfig& config);
+
+GalvoScanParameters galvoScanFor(const OctSessionConfig& config);
+
+std::size_t totalBScansPerVolume(const OctSessionConfig& config);
 
 RawCapturePlan capturePlanFor(const OctSessionConfig& config);
 

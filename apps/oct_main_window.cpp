@@ -97,7 +97,8 @@ void OctMainWindow::buildUi() {
     xMinEdit_ = new QLineEdit(QStringLiteral("-1.5"), configBox);
     xMaxEdit_ = new QLineEdit(QStringLiteral("1.5"), configBox);
     yAmplitudeEdit_ = new QLineEdit(QStringLiteral("1.0"), configBox);
-    bScansPerVolumeEdit_ = new QLineEdit(QStringLiteral("1"), configBox);
+    yStepsPerVolumeEdit_ = new QLineEdit(QStringLiteral("1"), configBox);
+    bScansPerYStepEdit_ = new QLineEdit(QStringLiteral("1"), configBox);
     flybackSamplesEdit_ = new QLineEdit(QStringLiteral("150"), configBox);
 
     configLayout->addRow(QStringLiteral("Spectral samples:"), spectralSamplesEdit_);
@@ -107,7 +108,10 @@ void OctMainWindow::buildUi() {
     configLayout->addRow(QStringLiteral("X min (V):"), xMinEdit_);
     configLayout->addRow(QStringLiteral("X max (V):"), xMaxEdit_);
     configLayout->addRow(QStringLiteral("Y amplitude (V):"), yAmplitudeEdit_);
-    configLayout->addRow(QStringLiteral("B-scans per volume:"), bScansPerVolumeEdit_);
+    configLayout->addRow(QStringLiteral("Y steps per volume:"), yStepsPerVolumeEdit_);
+    bScansPerYStepEdit_->setToolTip(QStringLiteral(
+        "Repeated B-scans at each Y position. Only meaningful with more than one Y step."));
+    configLayout->addRow(QStringLiteral("B-scans per Y step:"), bScansPerYStepEdit_);
     configLayout->addRow(QStringLiteral("Flyback samples:"), flybackSamplesEdit_);
     leftLayout->addWidget(configBox);
 
@@ -174,6 +178,7 @@ void OctMainWindow::buildUi() {
 
     setCentralWidget(central);
 
+    connect(yStepsPerVolumeEdit_, &QLineEdit::textChanged, this, &OctMainWindow::onYStepsChanged);
     connect(browseButton_, &QPushButton::clicked, this, &OctMainWindow::onBrowse);
     connect(browseOutputButton_, &QPushButton::clicked, this, &OctMainWindow::onBrowseOutput);
     connect(startButton_, &QPushButton::clicked, this, &OctMainWindow::onStart);
@@ -217,7 +222,8 @@ bool OctMainWindow::readConfig(oct::OctSessionConfig& config, QString& error) co
     const SizeField sizeFields[] = {
         {spectralSamplesEdit_, "Spectral samples", &config.spectralSamples},
         {activeLinesEdit_, "Active A-lines", &config.activeLines},
-        {bScansPerVolumeEdit_, "B-scans per volume", &config.bScansPerVolume},
+        {yStepsPerVolumeEdit_, "Y steps per volume", &config.yStepsPerVolume},
+        {bScansPerYStepEdit_, "B-scans per Y step", &config.bScansPerYStep},
         {flybackSamplesEdit_, "Flyback samples", &config.flybackSamples},
         {volumesToSaveEdit_, "Volumes to save", &config.volumesToSave},
     };
@@ -280,11 +286,29 @@ void OctMainWindow::setConfigEnabled(bool enabled) {
     xMinEdit_->setEnabled(enabled);
     xMaxEdit_->setEnabled(enabled);
     yAmplitudeEdit_->setEnabled(enabled);
-    bScansPerVolumeEdit_->setEnabled(enabled);
+    yStepsPerVolumeEdit_->setEnabled(enabled);
     flybackSamplesEdit_->setEnabled(enabled);
     volumesToSaveEdit_->setEnabled(enabled);
     outputDirectoryEdit_->setEnabled(enabled);
     browseOutputButton_->setEnabled(enabled);
+
+    applyYStepRule(enabled);
+}
+
+void OctMainWindow::applyYStepRule(bool configurationEnabled) {
+    bool ok = false;
+    const qulonglong ySteps = yStepsPerVolumeEdit_->text().trimmed().toULongLong(&ok);
+    const bool volumetric = ok && ySteps > 1;
+
+    if (!volumetric) {
+        bScansPerYStepEdit_->setText(QStringLiteral("1"));
+    }
+
+    bScansPerYStepEdit_->setEnabled(configurationEnabled && volumetric);
+}
+
+void OctMainWindow::onYStepsChanged() {
+    applyYStepRule(true);
 }
 
 void OctMainWindow::setControlState(oct::OctControlState state) {
@@ -492,17 +516,13 @@ void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
         "  replaced: %3\n"
         "  conversion mean: %4 ms / preview\n"
         "  D2H mean: %5 ms / preview\n"
-        "  D2H max:  %6 ms\n"
-        "  host prep mean: %7 ms\n"
-        "  host prep max:  %8 ms")
+        "  host prep mean: %6 ms")
         .arg(stats.previewsGenerated)
         .arg(previewsDisplayed_)
         .arg(previewsReplaced_)
         .arg(stats.previewConversionMeanMs, 0, 'f', 3)
         .arg(stats.previewDownloadMeanMs, 0, 'f', 2)
-        .arg(stats.previewDownloadMaxMs, 0, 'f', 2)
-        .arg(stats.previewHostFrameMeanMs, 0, 'f', 3)
-        .arg(stats.previewHostFrameMaxMs, 0, 'f', 3));
+        .arg(stats.previewHostFrameMeanMs, 0, 'f', 3));
 }
 
 void OctMainWindow::onSessionLog(QString message, bool warning) {

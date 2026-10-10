@@ -18,7 +18,11 @@ struct RawCaptureMetadata {
     std::string timestampUtc;
 
     std::size_t volumes = 0;
+
+    std::size_t yStepsPerVolume = 0;
+    std::size_t bScansPerYStep = 0;
     std::size_t bScansPerVolume = 0;
+
     std::size_t totalBScans = 0;
 
     std::size_t spectralSamplesPerALine = 0;

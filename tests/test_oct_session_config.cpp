@@ -160,27 +160,60 @@ void testAcquisitionGeometryEnforced() {
     CHECK_THROWS(oct::validateOctSessionConfig(config), "only 2048 spectral samples");
 }
 
-// bScansPerVolume reaches the galvo rules through the session config.
+// The volume geometry reaches the galvo rules through the session config.
 void testVolumeConfiguration() {
-    // The default is the non-volumetric repeated B-scan.
-    CHECK(testedConfig().bScansPerVolume == 1);
+    // E. The default is the non-volumetric single B-scan.
+    CHECK(testedConfig().yStepsPerVolume == 1);
+    CHECK(testedConfig().bScansPerYStep == 1);
+    CHECK(oct::totalBScansPerVolume(testedConfig()) == 1);
     oct::validateOctSessionConfig(testedConfig());
 
-    // A real volume validates.
+    // A. 100 Y steps with no repeats is the old "100 B-scans per volume".
     oct::OctSessionConfig volume = testedConfig();
-    volume.bScansPerVolume = 100;
+    volume.yStepsPerVolume = 100;
     oct::validateOctSessionConfig(volume);
+    CHECK(oct::totalBScansPerVolume(volume) == 100);
 
-    // Zero is refused; there is no separate enable flag.
-    oct::OctSessionConfig none = testedConfig();
-    none.bScansPerVolume = 0;
-    CHECK_THROWS(oct::validateOctSessionConfig(none), "at least 1 B-scan per volume");
+    // B. Repeats multiply the total.
+    oct::OctSessionConfig repeated = testedConfig();
+    repeated.yStepsPerVolume = 20;
+    repeated.bScansPerYStep = 5;
+    oct::validateOctSessionConfig(repeated);
+    CHECK(oct::totalBScansPerVolume(repeated) == 100);
 
-    // A volume whose sample count would overflow is refused before anything
-    // is allocated from it.
-    oct::OctSessionConfig huge = testedConfig();
-    huge.bScansPerVolume = std::numeric_limits<std::size_t>::max();
-    CHECK_THROWS(oct::validateOctSessionConfig(huge), "volume sample count overflows");
+    // No divisibility requirement: the total is a product, not a quotient.
+    oct::OctSessionConfig odd = testedConfig();
+    odd.yStepsPerVolume = 7;
+    odd.bScansPerYStep = 3;
+    oct::validateOctSessionConfig(odd);
+    CHECK(oct::totalBScansPerVolume(odd) == 21);
+
+    // F. Zero is refused for either field; there is no separate enable flag.
+    oct::OctSessionConfig noSteps = testedConfig();
+    noSteps.yStepsPerVolume = 0;
+    CHECK_THROWS(oct::validateOctSessionConfig(noSteps), "at least 1 Y step per volume");
+
+    oct::OctSessionConfig noRepeats = testedConfig();
+    noRepeats.yStepsPerVolume = 4;
+    noRepeats.bScansPerYStep = 0;
+    CHECK_THROWS(oct::validateOctSessionConfig(noRepeats), "at least 1 B-scan per Y step");
+
+    // E. A single Y step cannot repeat. The GUI forces this to 1, so this
+    // only fires for a programmatic caller.
+    oct::OctSessionConfig singleStepRepeat = testedConfig();
+    singleStepRepeat.yStepsPerVolume = 1;
+    singleStepRepeat.bScansPerYStep = 4;
+    CHECK_THROWS(oct::validateOctSessionConfig(singleStepRepeat), "single Y step cannot repeat");
+
+    // G. Overflow in either product is refused before anything is allocated.
+    oct::OctSessionConfig hugeSteps = testedConfig();
+    hugeSteps.yStepsPerVolume = std::numeric_limits<std::size_t>::max();
+    CHECK_THROWS(oct::validateOctSessionConfig(hugeSteps), "volume sample count overflows");
+
+    oct::OctSessionConfig hugeProduct = testedConfig();
+    hugeProduct.yStepsPerVolume = std::numeric_limits<std::size_t>::max() / 2 + 1;
+    hugeProduct.bScansPerYStep = 2;
+    CHECK_THROWS(oct::validateOctSessionConfig(hugeProduct), "B-scans per volume overflows");
 }
 
 // Stage-timing fields must start at a safe zero and never be published as a
@@ -202,9 +235,9 @@ void testCaptureConfiguration() {
     oct::validateOctSessionConfig(noCaptureBadPath);
 
     // A capture size that would overflow is also irrelevant, because no plan
-    // is formed. bScansPerVolume is still validated by the scan parameters.
+    // is formed. The scan geometry is still validated.
     oct::OctSessionConfig noCaptureHuge = noCapture;
-    noCaptureHuge.bScansPerVolume = 4;
+    noCaptureHuge.yStepsPerVolume = 4;
     oct::validateOctSessionConfig(noCaptureHuge);
 
     // One volume is the smallest real capture, and it does enable capture.
@@ -240,7 +273,7 @@ void testCaptureConfiguration() {
 
     // capturePlanFor() reports the sizes without allocating anything.
     oct::OctSessionConfig volumetric = testedConfig();
-    volumetric.bScansPerVolume = 100;
+    volumetric.yStepsPerVolume = 100;
     volumetric.volumesToSave = 5;
     oct::validateOctSessionConfig(volumetric);
     const oct::RawCapturePlan plan = oct::capturePlanFor(volumetric);
@@ -249,15 +282,20 @@ void testCaptureConfiguration() {
     CHECK(plan.activeLines == 1024);
     CHECK(plan.totalCaptureBytes == 500ull * 1024ull * 2048ull * sizeof(std::uint16_t));
 
+    // H. Repeats count towards the capture: 20 Y steps x 5 B-scans x 3
+    // volumes = 300 B-scans, and the volume boundary is the 100-B-scan total.
+    oct::OctSessionConfig repeated = testedConfig();
+    repeated.yStepsPerVolume = 20;
+    repeated.bScansPerYStep = 5;
+    repeated.volumesToSave = 3;
+    oct::validateOctSessionConfig(repeated);
+    const oct::RawCapturePlan repeatedPlan = oct::capturePlanFor(repeated);
+    CHECK(repeatedPlan.bScansPerVolume == 100);
+    CHECK(repeatedPlan.targetFrames == 300);
+
     // Flyback is excluded. The camera frame is 1024 + 150 = 1174 A-lines,
     // but the capture records only the 1024 active ones.
-    oct::GalvoScanParameters scan;
-    scan.activeLines = volumetric.activeLines;
-    scan.flybackSamples = volumetric.flybackSamples;
-    scan.xMinVolts = volumetric.xMinVolts;
-    scan.xMaxVolts = volumetric.xMaxVolts;
-    scan.yAmplitudeVolts = volumetric.yAmplitudeVolts;
-    scan.bScansPerVolume = volumetric.bScansPerVolume;
+    const oct::GalvoScanParameters scan = oct::galvoScanFor(volumetric);
     CHECK(oct::scanCycleSamples(scan) == 1174);
     CHECK(plan.activeLines < oct::scanCycleSamples(scan));
 }

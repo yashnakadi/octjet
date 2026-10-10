@@ -56,15 +56,30 @@ void validateGalvoScanParameters(const GalvoScanParameters& parameters) {
     }
 
     // 1 is the non-volumetric case.
-    if (parameters.bScansPerVolume == 0) {
-        throw ProcessingError("galvo scan needs at least 1 B-scan per volume");
+    if (parameters.yStepsPerVolume == 0) {
+        throw ProcessingError("galvo scan needs at least 1 Y step per volume");
     }
 
-    // The volume waveform is allocated from this product, so it is checked before anything is sized from it.
+    if (parameters.bScansPerYStep == 0) {
+        throw ProcessingError("galvo scan needs at least 1 B-scan per Y step");
+    }
+
+    if (parameters.yStepsPerVolume == 1 && parameters.bScansPerYStep != 1) {
+        throw ProcessingError("a single Y step cannot repeat B-scans: bScansPerYStep=" +
+            std::to_string(parameters.bScansPerYStep));
+    }
+
+    if (parameters.yStepsPerVolume > std::numeric_limits<std::size_t>::max() / parameters.bScansPerYStep) {
+        throw ProcessingError("B-scans per volume overflows: yStepsPerVolume=" +
+            std::to_string(parameters.yStepsPerVolume) + " * bScansPerYStep=" +
+            std::to_string(parameters.bScansPerYStep));
+    }
+
     const std::size_t cycleSamples = parameters.activeLines + parameters.flybackSamples;
-    if (parameters.bScansPerVolume > std::numeric_limits<std::size_t>::max() / cycleSamples) {
+    const std::size_t totalBScans = parameters.yStepsPerVolume * parameters.bScansPerYStep;
+    if (totalBScans > std::numeric_limits<std::size_t>::max() / cycleSamples) {
         throw ProcessingError("volume sample count overflows: bScansPerVolume=" +
-            std::to_string(parameters.bScansPerVolume) + " * scanCycleSamples=" +
+            std::to_string(totalBScans) + " * scanCycleSamples=" +
             std::to_string(cycleSamples));
     }
 }
@@ -74,26 +89,51 @@ std::size_t scanCycleSamples(const GalvoScanParameters& parameters) {
     return parameters.activeLines + parameters.flybackSamples;
 }
 
-std::size_t volumeSampleCount(const GalvoScanParameters& parameters) {
-    return parameters.bScansPerVolume * scanCycleSamples(parameters);
+std::size_t totalBScansPerVolume(const GalvoScanParameters& parameters) {
+    validateGalvoScanParameters(parameters);
+    return parameters.yStepsPerVolume * parameters.bScansPerYStep;
 }
 
-double galvoYPosition(const GalvoScanParameters& parameters, std::size_t bScanIndex) {
-    validateGalvoScanParameters(parameters);
-
-    if (bScanIndex >= parameters.bScansPerVolume) {
+std::size_t yStepForBScan(const GalvoScanParameters& parameters, std::size_t bScanIndex) {
+    if (bScanIndex >= totalBScansPerVolume(parameters)) {
         throw ProcessingError("B-scan index " + std::to_string(bScanIndex) +
-            " is outside the volume of " + std::to_string(parameters.bScansPerVolume) + " B-scans");
+            " is outside the volume of " + std::to_string(totalBScansPerVolume(parameters)) +
+            " B-scans");
     }
 
-    if (parameters.bScansPerVolume == 1) {
+    return bScanIndex / parameters.bScansPerYStep;
+}
+
+std::size_t repeatForBScan(const GalvoScanParameters& parameters, std::size_t bScanIndex) {
+    if (bScanIndex >= totalBScansPerVolume(parameters)) {
+        throw ProcessingError("B-scan index " + std::to_string(bScanIndex) +
+            " is outside the volume of " + std::to_string(totalBScansPerVolume(parameters)) +
+            " B-scans");
+    }
+
+    return bScanIndex % parameters.bScansPerYStep;
+}
+
+std::size_t volumeSampleCount(const GalvoScanParameters& parameters) {
+    return totalBScansPerVolume(parameters) * scanCycleSamples(parameters);
+}
+
+double galvoYPosition(const GalvoScanParameters& parameters, std::size_t yStepIndex) {
+    validateGalvoScanParameters(parameters);
+
+    if (yStepIndex >= parameters.yStepsPerVolume) {
+        throw ProcessingError("Y step index " + std::to_string(yStepIndex) +
+            " is outside the volume of " + std::to_string(parameters.yStepsPerVolume) + " Y steps");
+    }
+
+    if (parameters.yStepsPerVolume == 1) {
         return 0.0;
     }
 
     // Evenly spaced, both endpoints included.
     const double span = 2.0 * parameters.yAmplitudeVolts;
     return -parameters.yAmplitudeVolts +
-        span * static_cast<double>(bScanIndex) / static_cast<double>(parameters.bScansPerVolume - 1);
+        span * static_cast<double>(yStepIndex) / static_cast<double>(parameters.yStepsPerVolume - 1);
 }
 
 std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
@@ -103,7 +143,7 @@ std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
     const double span = parameters.xMaxVolts - parameters.xMinVolts;
 
     // Every B-scan repeats the same trajectory; only Y differs between them.
-    for (std::size_t bScan = 0; bScan < parameters.bScansPerVolume; bScan++) {
+    for (std::size_t bScan = 0; bScan < totalBScansPerVolume(parameters); bScan++) {
         const std::size_t base = bScan * cycleSamples;
 
         // Active forward sweep
@@ -126,16 +166,19 @@ std::vector<double> buildGalvoYWaveform(const GalvoScanParameters& parameters) {
     const std::size_t cycleSamples = scanCycleSamples(parameters);
     std::vector<double> waveform(volumeSampleCount(parameters), 0.0);
 
-    if (parameters.bScansPerVolume == 1) {
+    // One Y step means no volumetric stepping, so Y stays parked at 0 V.
+    if (parameters.yStepsPerVolume == 1) {
         return waveform;
     }
 
-    for (std::size_t bScan = 0; bScan < parameters.bScansPerVolume; bScan++) {
+    const std::size_t totalBScans = totalBScansPerVolume(parameters);
+
+    for (std::size_t bScan = 0; bScan < totalBScans; bScan++) {
         const std::size_t base = bScan * cycleSamples;
 
-        const double currentY = galvoYPosition(parameters, bScan);
-        const std::size_t nextBScan = (bScan + 1) % parameters.bScansPerVolume;
-        const double nextY = galvoYPosition(parameters, nextBScan);
+        const double currentY = galvoYPosition(parameters, yStepForBScan(parameters, bScan));
+        const std::size_t nextBScan = (bScan + 1) % totalBScans;
+        const double nextY = galvoYPosition(parameters, yStepForBScan(parameters, nextBScan));
 
         // Held exactly still for the whole active sweep: one B-scan is one Y plane.
         for (std::size_t i = 0; i < parameters.activeLines; i++) {

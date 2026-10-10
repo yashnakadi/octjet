@@ -115,13 +115,7 @@ OctSession::OctSession(const OctSessionConfig& config)
     // Rejects an unusable configuration before anything else exists.
     validateOctSessionConfig(config_);
 
-    GalvoScanParameters scan;
-    scan.activeLines = config_.activeLines;
-    scan.flybackSamples = config_.flybackSamples;
-    scan.xMinVolts = config_.xMinVolts;
-    scan.xMaxVolts = config_.xMaxVolts;
-    scan.yAmplitudeVolts = config_.yAmplitudeVolts;
-    scan.bScansPerVolume = config_.bScansPerVolume;
+    const GalvoScanParameters scan = galvoScanFor(config_);
 
     scanCycleSamples_ = oct::scanCycleSamples(scan);
     volumeSampleCount_ = oct::volumeSampleCount(scan);
@@ -159,13 +153,7 @@ void OctSession::log(OctLogLevel level, const std::string& message) {
 void OctSession::run() {
     setState(OctSessionState::Starting);
 
-    GalvoScanParameters scan;
-    scan.activeLines = config_.activeLines;
-    scan.flybackSamples = config_.flybackSamples;
-    scan.xMinVolts = config_.xMinVolts;
-    scan.xMaxVolts = config_.xMaxVolts;
-    scan.yAmplitudeVolts = config_.yAmplitudeVolts;
-    scan.bScansPerVolume = config_.bScansPerVolume;
+    const GalvoScanParameters scan = galvoScanFor(config_);
 
     // --- Capture memory ---------------------------------------------------
     std::unique_ptr<RawCaptureController> capture;
@@ -215,9 +203,11 @@ void OctSession::run() {
     MccScanController scanController(volumeSampleCount_, xWaveform, yWaveform);
     BitFlowFrameSource source(0, acquisitionDims_);
 
-    log(OctLogLevel::Info, "scan: " + std::to_string(config_.bScansPerVolume) +
-        " B-scan(s) per volume, " + std::to_string(scanCycleSamples_) +
-        " samples per B-scan, " + std::to_string(volumeSampleCount_) + " per volume");
+    log(OctLogLevel::Info, "scan: " + std::to_string(config_.yStepsPerVolume) +
+        " Y step(s) x " + std::to_string(config_.bScansPerYStep) + " B-scan(s) per step = " +
+        std::to_string(totalBScansPerVolume(config_)) + " B-scan(s) per volume, " +
+        std::to_string(scanCycleSamples_) + " samples per B-scan, " +
+        std::to_string(volumeSampleCount_) + " per volume");
 
     log(OctLogLevel::Info, "dma buffers: " + std::to_string(source.bufferCount()));
     log(OctLogLevel::Info, "frame bytes: " + std::to_string(source.frameBytes()));
@@ -520,6 +510,8 @@ void OctSession::run() {
         metadata.rawFilename = rawPath.filename().string();
         metadata.timestampUtc = formatTimestampUtc(now);
         metadata.volumes = capture->plan().volumes;
+        metadata.yStepsPerVolume = config_.yStepsPerVolume;
+        metadata.bScansPerYStep = config_.bScansPerYStep;
         metadata.bScansPerVolume = capture->plan().bScansPerVolume;
         metadata.totalBScans = capture->plan().targetFrames;
         metadata.spectralSamplesPerALine = capture->plan().spectralSamples;
