@@ -42,6 +42,7 @@ signals:
     void sessionFinished(QString error);
 
 private slots:
+    void onDispersionEdited();
     void onYStepsChanged();
     void onBrowse();
     void onBrowseOutput();

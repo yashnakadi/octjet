@@ -3,6 +3,7 @@
 #include "oct/oct_session.hpp"
 
 #include "oct/bitflow_geometry.hpp"
+#include "oct/dispersion.hpp"
 #include "oct/raw_capture.hpp"
 #include "oct/scan_waveform.hpp"
 
@@ -13,6 +14,42 @@
 #include <system_error>
 
 namespace oct {
+
+void PendingDispersionRequest::request(float c2, float c3) {
+    // Validated before the lock
+    const DispersionCoefficients requested(c2, c3);
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    c2_ = requested.c2();
+    c3_ = requested.c3();
+    // Overwrites an unconsumed request, so only the latest value is considered.
+    pending_ = true;
+}
+
+bool PendingDispersionRequest::take(float& c2, float& c3) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!pending_) {
+        return false;
+    }
+
+    c2 = c2_;
+    c3 = c3_;
+    pending_ = false;
+    return true;
+}
+
+bool PendingDispersionRequest::hasPending() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return pending_;
+}
+
+void OctSession::requestDispersion(float c2, float c3) {
+    pendingDispersion_.request(c2, c3);
+}
+
+bool OctSession::takePendingDispersion(float& c2, float& c3) {
+    return pendingDispersion_.take(c2, c3);
+}
 
 GalvoScanParameters galvoScanFor(const OctSessionConfig& config) {
     GalvoScanParameters scan;

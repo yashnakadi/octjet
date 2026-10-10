@@ -178,6 +178,9 @@ void OctMainWindow::buildUi() {
 
     setCentralWidget(central);
 
+    // editingFinished fires on Enter or focus-out
+    connect(c2Edit_, &QLineEdit::editingFinished, this, &OctMainWindow::onDispersionEdited);
+    connect(c3Edit_, &QLineEdit::editingFinished, this, &OctMainWindow::onDispersionEdited);
     connect(yStepsPerVolumeEdit_, &QLineEdit::textChanged, this, &OctMainWindow::onYStepsChanged);
     connect(browseButton_, &QPushButton::clicked, this, &OctMainWindow::onBrowse);
     connect(browseOutputButton_, &QPushButton::clicked, this, &OctMainWindow::onBrowseOutput);
@@ -281,8 +284,6 @@ void OctMainWindow::setConfigEnabled(bool enabled) {
     browseButton_->setEnabled(enabled);
     spectralSamplesEdit_->setEnabled(enabled);
     activeLinesEdit_->setEnabled(enabled);
-    c2Edit_->setEnabled(enabled);
-    c3Edit_->setEnabled(enabled);
     xMinEdit_->setEnabled(enabled);
     xMaxEdit_->setEnabled(enabled);
     yAmplitudeEdit_->setEnabled(enabled);
@@ -305,6 +306,28 @@ void OctMainWindow::applyYStepRule(bool configurationEnabled) {
     }
 
     bScansPerYStepEdit_->setEnabled(configurationEnabled && volumetric);
+}
+
+void OctMainWindow::onDispersionEdited() {
+    if (!running_ || !session_) {
+        return;
+    }
+
+    // Both must parse
+    bool c2Ok = false;
+    const double c2 = c2Edit_->text().trimmed().toDouble(&c2Ok);
+    bool c3Ok = false;
+    const double c3 = c3Edit_->text().trimmed().toDouble(&c3Ok);
+    if (!c2Ok || !c3Ok) {
+        return;
+    }
+
+    try {
+        // Only queues the pair. The worker thread owns every CUDA call.
+        session_->requestDispersion(static_cast<float>(c2), static_cast<float>(c3));
+    } catch (const std::exception& e) {
+        showMessage(QString::fromUtf8(e.what()), true);
+    }
 }
 
 void OctMainWindow::onYStepsChanged() {

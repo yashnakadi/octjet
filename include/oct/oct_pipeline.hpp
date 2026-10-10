@@ -122,6 +122,12 @@ public:
     // GPU stage times for the most recent successful processToDevice().
     const OctPipelineTiming& lastTiming() const noexcept { return lastTiming_; }
 
+    const DispersionCoefficients& dispersion() const noexcept {
+        return spectralPreprocessor_.dispersion();
+    }
+
+    bool setDispersion(const DispersionCoefficients& dispersion);
+
     // Runs processToDevice() k times on a zero-filled frame
     void warmUp();
 

@@ -328,6 +328,17 @@ void OctSession::run() {
     bool captureFirstFrameIdValid = false;
 
     while (!stopRequested_.load()) {
+        // --- Live dispersion ----------------------------------------------
+        float requestedC2 = 0.0f;
+        float requestedC3 = 0.0f;
+        if (takePendingDispersion(requestedC2, requestedC3)) {
+            // Rebuilds and re-uploads one coefficient array.
+            if (pipeline.setDispersion(DispersionCoefficients(requestedC2, requestedC3))) {
+                log(OctLogLevel::Info, "dispersion updated: c2=" + toString(requestedC2, 3) +
+                    ", c3=" + toString(requestedC3, 3));
+            }
+        }
+
         const AcquiredFrame acquired = source.nextFrame();
 
         std::uint32_t missed = 0;

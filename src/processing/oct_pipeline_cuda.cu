@@ -145,6 +145,10 @@ void CudaOctPipeline::warmUp() {
         std::chrono::duration<double, std::milli>(previewEnd - previewStart).count());
 }
 
+bool CudaOctPipeline::setDispersion(const DispersionCoefficients& dispersion) {
+    return spectralPreprocessor_.setDispersion(dispersion);
+}
+
 void CudaOctPipeline::downloadPreview(std::uint8_t* output, std::size_t outputCount) const {
     previewConverter_.download(output, outputCount);
 }

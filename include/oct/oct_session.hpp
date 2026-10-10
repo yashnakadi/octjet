@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <mutex>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -40,6 +41,23 @@ struct OctSessionConfig {
 
     // Only required when volumesToSave > 0.
     std::string outputDirectory;
+};
+
+class PendingDispersionRequest {
+private:
+    mutable std::mutex mutex_;
+    float c2_ = 0.0f;
+    float c3_ = 0.0f;
+    bool pending_ = false;
+
+public:
+    PendingDispersionRequest() = default;
+    PendingDispersionRequest(const PendingDispersionRequest&) = delete;
+    PendingDispersionRequest& operator=(const PendingDispersionRequest&) = delete;
+
+    void request(float c2, float c3);
+    bool take(float& c2, float& c3);
+    bool hasPending() const;
 };
 
 void validateOctSessionConfig(const OctSessionConfig& config);
@@ -155,6 +173,8 @@ private:
     std::atomic<bool> stopRequested_;
     std::atomic<bool> saveRequested_;
 
+    PendingDispersionRequest pendingDispersion_;
+
     StateCallback stateCallback_;
     StatsCallback statsCallback_;
     PreviewCallback previewCallback_;
@@ -223,6 +243,13 @@ public:
     // Arms the finite raw capture.
     void requestSave() { saveRequested_.store(true); }
     bool saveRequested() const { return saveRequested_.load(); }
+
+    // Asks for a new dispersion pair to be used from the next B-scan on.
+    void requestDispersion(float c2, float c3);
+
+    // Takes the pending pair, if there is one, and clears it. Called by the
+    // worker thread between B-scans.
+    bool takePendingDispersion(float& c2, float& c3);
 };
 
 } // namespace oct

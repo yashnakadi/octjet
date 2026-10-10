@@ -3,6 +3,8 @@
 #include "oct/dispersion.hpp"
 #include "oct/processing_error.hpp"
 #include "oct/real_to_complex.hpp"
+#include "oct/spectral_preprocessing.hpp"
+#include "oct/spectral_window.hpp"
 
 #include <cufft.h>
 
@@ -288,6 +290,59 @@ void testCudaMultipleALinesShareCorrection() {
     }
 }
 
+// E, F and J. setDispersion() on the live preprocessor: the same pair is a
+// no-op, a new pair is applied, and the object is never rebuilt.
+void testCudaSetDispersionUpdatesInPlace() {
+    constexpr std::size_t kSpectralSamples = 16;
+    constexpr std::size_t kALines = 4;
+    const oct::FrameDimensions dims{kSpectralSamples, kALines};
+
+    // Identity resample, so only dispersion varies.
+    std::vector<double> phase(kSpectralSamples);
+    for (std::size_t k = 0; k < kSpectralSamples; k++) {
+        phase[k] = static_cast<double>(k);
+    }
+
+    oct::CudaSpectralPreprocessor preprocessor(dims, oct::buildInterpolationMap(phase),
+        oct::SpectralWindow::hann(kSpectralSamples), oct::DispersionCoefficients::none());
+
+    // H. It starts on the pair it was constructed with.
+    CHECK(preprocessor.dispersion().c2() == 0.0f);
+    CHECK(preprocessor.dispersion().c3() == 0.0f);
+
+    // E. Requesting the pair already in use rebuilds and uploads nothing.
+    CHECK(!preprocessor.setDispersion(oct::DispersionCoefficients::none()));
+    CHECK(!preprocessor.setDispersion(oct::DispersionCoefficients(0.0f, 0.0f)));
+
+    // A new pair is applied and recorded.
+    CHECK(preprocessor.setDispersion(oct::DispersionCoefficients(8.5f, -2.1f)));
+    CHECK(preprocessor.dispersion().c2() == 8.5f);
+    CHECK(preprocessor.dispersion().c3() == -2.1f);
+
+    // Now that pair is the current one, so it is a no-op in turn.
+    CHECK(!preprocessor.setDispersion(oct::DispersionCoefficients(8.5f, -2.1f)));
+
+    // Changing one coefficient alone still counts as a change.
+    CHECK(preprocessor.setDispersion(oct::DispersionCoefficients(8.5f, 0.0f)));
+    CHECK(preprocessor.setDispersion(oct::DispersionCoefficients(0.0f, 0.0f)));
+
+    // J. The same object keeps working afterwards: no reconstruction, and
+    // its buffers are the ones it was built with.
+    oct::DeviceFrameBuffer input(dims);
+    oct::DeviceComplexFrameBuffer output(dims);
+    const std::vector<float> samples(dims.sampleCount(), 1.0f);
+    input.upload(samples.data(), samples.size());
+
+    preprocessor.process(input, output);
+    CHECK(preprocessor.setDispersion(oct::DispersionCoefficients(1.0f, 2.0f)));
+    preprocessor.process(input, output);
+
+    // A non-finite pair never reaches the device: DispersionCoefficients
+    // refuses to exist.
+    CHECK_THROWS(oct::DispersionCoefficients(std::numeric_limits<float>::quiet_NaN(), 0.0f),
+                 "c2 must be finite");
+}
+
 void testCudaConverterReuse() {
     // One converter, several frames: the correction is uploaded once at
     // construction and reused, and each frame gets its own correct result.
@@ -320,6 +375,56 @@ void testCudaConverterReuse() {
     }
 }
 
+// --- Live dispersion updates --------------------------------------------
+
+// F and G. The combined window x dispersion coefficient the fused
+// preprocessor uploads. Computed here the same way the kernel's input is
+// built, so this checks the formula rather than the .cu code itself.
+void testCombinedCoefficientFormula() {
+    constexpr std::size_t n = 32;
+    const oct::SpectralWindow window = oct::SpectralWindow::hann(n);
+
+    // G. Zero dispersion leaves the window untouched: correction is (1, 0),
+    // so the combined coefficient is exactly the Hann value with no
+    // imaginary part.
+    const std::vector<cufftComplex> none =
+        oct::buildDispersionCorrection(n, oct::DispersionCoefficients::none());
+    for (std::size_t k = 0; k < n; k++) {
+        checkClose(window.value(k) * none[k].x, window.value(k), 1e-6, "zero.re", k, __LINE__);
+        checkClose(window.value(k) * none[k].y, 0.0, 1e-6, "zero.im", k, __LINE__);
+    }
+
+    // F. A new pair changes the coefficients, following the existing
+    // formula: phase = c2*x^2 + c3*x^3 and correction = exp(-i*phase).
+    const oct::DispersionCoefficients tuned(8.5f, -2.1f);
+    const std::vector<cufftComplex> changed = oct::buildDispersionCorrection(n, tuned);
+
+    bool differsSomewhere = false;
+    for (std::size_t k = 0; k < n; k++) {
+        const float x = oct::dispersionCoordinate(k, n);
+        const float phase = oct::dispersionPhase(tuned, x);
+
+        const double expectedRe = window.value(k) * std::cos(phase);
+        const double expectedIm = window.value(k) * -std::sin(phase);
+
+        checkClose(window.value(k) * changed[k].x, expectedRe, 1e-6, "tuned.re", k, __LINE__);
+        checkClose(window.value(k) * changed[k].y, expectedIm, 1e-6, "tuned.im", k, __LINE__);
+
+        // The window itself is not rebuilt by a dispersion change: the
+        // magnitude of the combined coefficient is still the Hann value.
+        const double magnitude = std::sqrt(
+            static_cast<double>(changed[k].x) * changed[k].x +
+            static_cast<double>(changed[k].y) * changed[k].y);
+        checkClose(window.value(k) * magnitude, window.value(k), 1e-5, "tuned.magnitude", k, __LINE__);
+
+        if (std::fabs(changed[k].x - none[k].x) > 1e-6 ||
+            std::fabs(changed[k].y - none[k].y) > 1e-6) {
+            differsSomewhere = true;
+        }
+    }
+    CHECK(differsSomewhere);
+}
+
 void testCudaConverterRejectsTinySpectrum() {
     // The dispersion coordinate divides by spectralSamples - 1.
     CHECK_THROWS(oct::CudaRealToComplexConverter({1, 4}, oct::DispersionCoefficients::none()),
@@ -337,6 +442,7 @@ int main() {
     testC2OnlyIsSymmetric();
     testC3OnlyIsAntisymmetric();
     testCudaConverterRejectsTinySpectrum();
+    testCombinedCoefficientFormula();
 
     if (!cudaDeviceUsable()) {
         std::printf("note: no usable CUDA device, GPU tests skipped "
@@ -353,6 +459,7 @@ int main() {
     testCudaAppliesKnownPhasor();
     testCudaMultipleALinesShareCorrection();
     testCudaConverterReuse();
+    testCudaSetDispersionUpdatesInPlace();
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);

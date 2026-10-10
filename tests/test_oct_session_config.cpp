@@ -302,6 +302,90 @@ void testCaptureConfiguration() {
 
 // GPU processing, its amortized preview share, and the two derived rates.
 // All pure arithmetic on OctSessionStats, so it runs anywhere.
+// Live dispersion requests travelling from a frontend to the worker.
+// PendingDispersionRequest holds no CUDA state, so this runs anywhere.
+void testPendingDispersionRequest() {
+    oct::PendingDispersionRequest pending;
+
+    // C. Nothing pending until something is requested.
+    CHECK(!pending.hasPending());
+    float c2 = -1.0f;
+    float c3 = -1.0f;
+    CHECK(!pending.take(c2, c3));
+    // A failed take must not write either output.
+    CHECK(c2 == -1.0f);
+    CHECK(c3 == -1.0f);
+
+    // A. The pair arrives together, exactly as requested.
+    pending.request(4.0f, -2.0f);
+    CHECK(pending.hasPending());
+    CHECK(pending.take(c2, c3));
+    CHECK(c2 == 4.0f);
+    CHECK(c3 == -2.0f);
+
+    // C. Consumed, so there is nothing left to take.
+    CHECK(!pending.hasPending());
+    CHECK(!pending.take(c2, c3));
+
+    // B. Latest wins: three requests before any consumption yield only the
+    // last pair, never an intermediate one and never a mixed pair.
+    pending.request(1.0f, 1.0f);
+    pending.request(2.0f, 2.0f);
+    pending.request(3.0f, 3.0f);
+    CHECK(pending.take(c2, c3));
+    CHECK(c2 == 3.0f);
+    CHECK(c3 == 3.0f);
+    CHECK(!pending.hasPending());
+
+    // A. A changed c2 can never be paired with a stale c3.
+    pending.request(10.0f, 20.0f);
+    pending.request(30.0f, 40.0f);
+    CHECK(pending.take(c2, c3));
+    CHECK(c2 == 30.0f);
+    CHECK(c3 == 40.0f);
+
+    // D. Non-finite values are refused, and leave nothing pending.
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+
+    CHECK_THROWS(pending.request(nan, 0.0f), "c2 must be finite");
+    CHECK_THROWS(pending.request(0.0f, nan), "c3 must be finite");
+    CHECK_THROWS(pending.request(inf, 0.0f), "c2 must be finite");
+    CHECK_THROWS(pending.request(0.0f, -inf), "c3 must be finite");
+    CHECK(!pending.hasPending());
+
+    // A rejected request must not disturb one already waiting.
+    pending.request(7.0f, 8.0f);
+    CHECK_THROWS(pending.request(nan, nan), "must be finite");
+    CHECK(pending.take(c2, c3));
+    CHECK(c2 == 7.0f);
+    CHECK(c3 == 8.0f);
+
+    // Zero is a normal value, not "no request".
+    pending.request(0.0f, 0.0f);
+    CHECK(pending.hasPending());
+    CHECK(pending.take(c2, c3));
+    CHECK(c2 == 0.0f);
+    CHECK(c3 == 0.0f);
+}
+
+// H. The session config still carries the starting pair.
+void testInitialDispersionComesFromConfig() {
+    oct::OctSessionConfig config = testedConfig();
+    CHECK(config.c2 == 0.0f);
+    CHECK(config.c3 == 0.0f);
+
+    config.c2 = 8.5f;
+    config.c3 = -2.1f;
+    oct::validateOctSessionConfig(config);
+
+    // Still rejected at startup, exactly as before: the live path does not
+    // loosen the configuration rules.
+    oct::OctSessionConfig bad = testedConfig();
+    bad.c2 = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS(oct::validateOctSessionConfig(bad), "dispersion coefficients must be finite");
+}
+
 void testDerivedProcessingMetrics() {
     // The amortized share uses the real counts, never an assumed 1-in-10.
     // 0.232 ms/preview x 100 previews = 23.2 ms over 1000 B-scans.
@@ -450,6 +534,8 @@ int main() {
     testAcquisitionGeometryEnforced();
     testVolumeConfiguration();
     testCaptureConfiguration();
+    testPendingDispersionRequest();
+    testInitialDispersionComesFromConfig();
     testDerivedProcessingMetrics();
     testDerivedMetricsHandleZero();
     testStageTimingDefaults();

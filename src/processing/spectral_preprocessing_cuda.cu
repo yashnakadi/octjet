@@ -77,7 +77,10 @@ CudaSpectralPreprocessor::CudaSpectralPreprocessor(FrameDimensions dims,
     sampleCount_(dims_.sampleCount()),
     dLeftIndices_(kContext, dims_.spectralSamples * sizeof(std::uint32_t)),
     dWeights_(kContext, dims_.spectralSamples * sizeof(float)),
-    dCombinedCoefficients_(kContext, dims_.spectralSamples * sizeof(cufftComplex)) {
+    dCombinedCoefficients_(kContext, dims_.spectralSamples * sizeof(cufftComplex)),
+    windowValues_(dims_.spectralSamples),
+    combinedHost_(dims_.spectralSamples),
+    dispersion_(dispersion) {
     cudaError_t errorCode = cudaMemcpy(dLeftIndices_.get(), interpolationMap.leftIndexData(),
         dims_.spectralSamples * sizeof(std::uint32_t), cudaMemcpyHostToDevice);
     if (errorCode != cudaSuccess) {
@@ -90,21 +93,39 @@ CudaSpectralPreprocessor::CudaSpectralPreprocessor(FrameDimensions dims,
         cuda_helpers::throwCuda(kContext, "upload interpolation weights", errorCode);
     }
 
-    const std::vector<cufftComplex> correction =
-        buildDispersionCorrection(dims_.spectralSamples, dispersion);
-
-    std::vector<cufftComplex> combined(dims_.spectralSamples);
     for (std::size_t k = 0; k < dims_.spectralSamples; k++) {
-        const float windowValue = window.value(k);
-        combined[k].x = windowValue * correction[k].x;
-        combined[k].y = windowValue * correction[k].y;
+        windowValues_[k] = window.value(k);
     }
 
-    errorCode = cudaMemcpy(dCombinedCoefficients_.get(), combined.data(),
+    uploadCombinedCoefficients();
+}
+
+void CudaSpectralPreprocessor::uploadCombinedCoefficients() {
+    const std::vector<cufftComplex> correction =
+        buildDispersionCorrection(dims_.spectralSamples, dispersion_);
+
+    // combinedHost_ was sized once in the constructor.
+    for (std::size_t k = 0; k < dims_.spectralSamples; k++) {
+        const float windowValue = windowValues_[k];
+        combinedHost_[k].x = windowValue * correction[k].x;
+        combinedHost_[k].y = windowValue * correction[k].y;
+    }
+
+    const cudaError_t errorCode = cudaMemcpy(dCombinedCoefficients_.get(), combinedHost_.data(),
         dims_.spectralSamples * sizeof(cufftComplex), cudaMemcpyHostToDevice);
     if (errorCode != cudaSuccess) {
         cuda_helpers::throwCuda(kContext, "upload combined window and dispersion coefficients", errorCode);
     }
+}
+
+bool CudaSpectralPreprocessor::setDispersion(const DispersionCoefficients& dispersion) {
+    if (dispersion.c2() == dispersion_.c2() && dispersion.c3() == dispersion_.c3()) {
+        return false;
+    }
+
+    dispersion_ = dispersion;
+    uploadCombinedCoefficients();
+    return true;
 }
 
 CudaSpectralPreprocessor::~CudaSpectralPreprocessor() = default;

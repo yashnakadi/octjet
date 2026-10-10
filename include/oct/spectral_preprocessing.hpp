@@ -10,6 +10,7 @@
 #include "oct/spectral_window.hpp"
 
 #include <cstddef>
+#include <vector>
 
 namespace oct {
 
@@ -20,6 +21,13 @@ private:
     cuda_helpers::DeviceBuffer dLeftIndices_;
     cuda_helpers::DeviceBuffer dWeights_;
     cuda_helpers::DeviceBuffer dCombinedCoefficients_;
+    std::vector<float> windowValues_;
+    std::vector<cufftComplex> combinedHost_;
+
+    // The last coeffs that dCombinedCoefficients_ was built from.
+    DispersionCoefficients dispersion_;
+    
+    void uploadCombinedCoefficients();
 
 public:
     CudaSpectralPreprocessor(FrameDimensions dims, const InterpolationMap& interpolationMap,
@@ -31,6 +39,13 @@ public:
     CudaSpectralPreprocessor& operator=(CudaSpectralPreprocessor&&) = delete;
 
     FrameDimensions dimensions() const noexcept { return dims_; }
+
+    const DispersionCoefficients& dispersion() const noexcept { return dispersion_; }
+
+    // Rebuilds and re-uploads only the combined window x dispersion coefficients
+    // Returns false and does nothing when the requested pair is already the one in use.
+    bool setDispersion(const DispersionCoefficients& dispersion);
+
     void process(const DeviceFrameBuffer& input, DeviceComplexFrameBuffer& output);
 };
 
