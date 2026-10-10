@@ -32,6 +32,35 @@ std::size_t bitFlowFrameBytes(const FrameDimensions& dims) {
     return dims.sampleCount() * sizeof(std::uint16_t);
 }
 
+BitFlowRoiRequest makeBitFlowRoiRequest(const FrameDimensions& dims) {
+    validateBitFlowDimensions(dims);
+
+    const std::size_t maximumRoiField = std::numeric_limits<std::uint32_t>::max();
+    if (dims.spectralSamples > maximumRoiField) {
+        throw ProcessingError("BitFlow ROI width does not fit the driver's 32-bit field: " +
+            std::to_string(dims.spectralSamples));
+    }
+    if (dims.aLines > maximumRoiField) {
+        throw ProcessingError("BitFlow ROI height does not fit the driver's 32-bit field: " +
+            std::to_string(dims.aLines));
+    }
+
+    // BFciLib: "The hROIsize*vROIsize must specify a multiple of 8 bytes."
+    const std::size_t frameBytes = bitFlowFrameBytes(dims);
+    if (frameBytes % 8 != 0) {
+        throw ProcessingError("BitFlow requires the ROI to cover a multiple of 8 bytes, but " +
+            std::to_string(dims.spectralSamples) + " x " + std::to_string(dims.aLines) +
+            " pixels is " + std::to_string(frameBytes) + " bytes");
+    }
+
+    BitFlowRoiRequest request;
+    request.hROIoffset = 0;
+    request.hROIsize = static_cast<std::uint32_t>(dims.spectralSamples);
+    request.vROIoffset = 0;
+    request.vROIsize = static_cast<std::uint32_t>(dims.aLines);
+    return request;
+}
+
 void validateBitFlowGeometry(const FrameDimensions& dims, const BitFlowGeometry& actual) {
     validateBitFlowDimensions(dims);
 
@@ -44,14 +73,15 @@ void validateBitFlowGeometry(const FrameDimensions& dims, const BitFlowGeometry&
             std::to_string(dims.spectralSamples) + ", got " + std::to_string(actual.hROIsize));
     }
 
-    // vROIsize is the number of camera lines BitFlow groups into one DMA
-    // frame, which must equal the pipeline's A-line count.
+    // vROIsize is the number of camera lines BitFlow groups into one DMA 
+    // frame which is the active A-lines plus the flyback lines.
     if (actual.vROIsize != dims.aLines) {
         throw ProcessingError("BitFlow reported unexpected frame height: expected vROIsize " +
-            std::to_string(dims.aLines) + " acquisition lines (--a-lines plus --flyback-samples), got " +
+            std::to_string(dims.aLines) +
+            " physical acquisition lines (active A-lines plus flyback lines), got " +
             std::to_string(actual.vROIsize) +
-            ". The frame height comes from the board's camera configuration file, so select or edit"
-            " a BFML whose <ysize> equals the full scan cycle");
+            ". The engine requests this height at runtime, so the board refused it rather than"
+            " the configuration file being wrong");
     }
 
     // One std::uint16_t per pixel, rows tightly packed: no padding.

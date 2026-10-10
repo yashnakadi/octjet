@@ -172,9 +172,12 @@ BitFlowFrameSource::BitFlowFrameSource(int deviceIndex, FrameDimensions dims, st
             throwBitFlow("CiVFGinitialize", circ);
         }
 
-        // 3. Temporarily configure one driver buffer so the geometry can be
-        //    interrogated.
-        circ = CiDrvrBuffConfigure(device_, 1, 0, 0, 0, 0);
+        // 3. Temporarily configure one driver buffer at the geometry the
+        //    engine wants, so the interrogation below reports whether the
+        //    board will actually accept it.
+        const BitFlowRoiRequest roi = makeBitFlowRoiRequest(dims_);
+
+        circ = CiDrvrBuffConfigure(device_, 1, roi.hROIoffset, roi.hROIsize, roi.vROIoffset, roi.vROIsize);
         if (kCIEnoErr != circ) {
             throwBitFlow("CiDrvrBuffConfigure (interrogate)", circ);
         }
@@ -199,7 +202,7 @@ BitFlowFrameSource::BitFlowFrameSource(int deviceIndex, FrameDimensions dims, st
             throwBitFlow("CiDrvrBuffConfigure (release)", circ);
         }
 
-        // 5. The reported geometry must match exactly; nothing is adapted.
+        // 5. The reported geometry must match exactly.
         BitFlowGeometry geometry;
         geometry.bitsPerPix = bitsPerPix;
         geometry.hROIsize = hROIsize;
@@ -237,9 +240,9 @@ BitFlowFrameSource::BitFlowFrameSource(int deviceIndex, FrameDimensions dims, st
             dmaBuffers_[i] = static_cast<tCIU8*>(allocation);
         }
 
-        // 7. Hand the buffers to the driver.
+        // 7. Hand the buffers to the driver, at the same ROI.
         circ = CiGPUDbuffConfigure(device_, static_cast<tCIU32>(bufferCount_),
-            dmaBuffers_.data(), frameBytes_, 0, 0, 0, 0);
+            dmaBuffers_.data(), frameBytes_, roi.hROIoffset, roi.hROIsize, roi.vROIoffset, roi.vROIsize);
         if (kCIEnoErr != circ) {
             throwBitFlow("CiGPUDbuffConfigure", circ);
         }
@@ -255,13 +258,34 @@ BitFlowFrameSource::BitFlowFrameSource(int deviceIndex, FrameDimensions dims, st
         }
         buffersMapped_ = true;
 
-        // 9. Clear any latched error state before acquisition begins.
+        // 9. Confirm the geometry the DMA will actually use.
+        tCIU32 finalFrames = 0;
+        tCIU32 finalBitsPerPix = 0;
+        tCIU32 finalHROIoffset = 0;
+        tCIU32 finalHROIsize = 0;
+        tCIU32 finalVROIoffset = 0;
+        tCIU32 finalVROIsize = 0;
+        tCIU32 finalStride = 0;
+        circ = CiBufferInterrogate(device_, &finalFrames, &finalBitsPerPix,
+            &finalHROIoffset, &finalHROIsize, &finalVROIoffset, &finalVROIsize, &finalStride);
+        if (kCIEnoErr != circ) {
+            throwBitFlow("CiBufferInterrogate (after GPUD configuration)", circ);
+        }
+
+        BitFlowGeometry finalGeometry;
+        finalGeometry.bitsPerPix = finalBitsPerPix;
+        finalGeometry.hROIsize = finalHROIsize;
+        finalGeometry.vROIsize = finalVROIsize;
+        finalGeometry.stride = finalStride;
+        validateBitFlowGeometry(dims_, finalGeometry);
+
+        // 10. Clear any latched error state before acquisition begins.
         circ = CiAqSWreset(device_);
         if (kCIEnoErr != circ) {
             throwBitFlow("CiAqSWreset", circ);
         }
 
-        // 10. Program the gated camera line clock that drives MCC XDPCR.
+        // 11. Program the gated camera line clock that drives MCC XDPCR.
         configureSynchronizedLineClock();
     } catch (...) {
         releaseEverything();

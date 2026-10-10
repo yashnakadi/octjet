@@ -30,8 +30,28 @@ struct BitFlowGeometry {
 // be non-zero, and the resulting byte count must not overflow.
 void validateBitFlowDimensions(const FrameDimensions& dims);
 
-// Bytes in one packed DMA frame: spectralSamples * aLines * sizeof(uint16_t).
+// Bytes in one packed DMA frame:
+// spectralSamples * physical acquisition lines * sizeof(uint16_t).
 std::size_t bitFlowFrameBytes(const FrameDimensions& dims);
+
+// The acquisition ROI the engine asks BitFlow for, ready to pass to the
+// driver's tCIU32 parameters. The offsets are always 0: the engine wants
+// whole camera lines and whole frames.
+struct BitFlowRoiRequest {
+    std::uint32_t hROIoffset = 0;
+    std::uint32_t hROIsize = 0;   // pixels in one camera line
+    std::uint32_t vROIoffset = 0;
+    std::uint32_t vROIsize = 0;   // physical lines in one DMA frame
+};
+
+// Builds the ROI request for an acquisition geometry, rejecting anything
+// the BitFlow API cannot express or accept:
+//   - the dimensions must pass validateBitFlowDimensions()
+//   - each ROI field must fit tCIU32, which is `unsigned int`
+//   - BFciLib requires hROIsize * vROIsize to be a multiple of 8 bytes,
+//     documented on CiDrvrBuffConfigure and CiUserBuffConfigure, whose
+//     restrictions CiGPUDbuffConfigure inherits
+BitFlowRoiRequest makeBitFlowRoiRequest(const FrameDimensions& dims);
 
 void validateBitFlowGeometry(const FrameDimensions& dims, const BitFlowGeometry& actual);
 
