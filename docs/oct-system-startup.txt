@@ -6,30 +6,32 @@ OCT SYSTEM STARTUP AND A-LINE RATE CONFIGURATION
 
 Open a new terminal tab:
 
-cd bitflow/sdk/64b/bin/
-./SimpleCom -x 0 | stdbuf -o0 cat -v
+>> cd bitflow/sdk/64b/bin/
+>> ./SimpleCom -x 0 | stdbuf -o0 cat -v
 
 Set the camera to 8-tap, 10-bit mode:
 
-w mode 8576
+>> w mode 8576
+
+Set the integration time:
+
+>> w tint 300
 
 
 A-LINE RATE CONFIGURATIONS
 
 250 kHz:
-w tper 400
-w tint 300
+>> w tper 400
 
 125 kHz:
-w tper 800
-w tint 700
+>> w tper 800
 
 
 Choose one configuration.
 
 Exit SimpleCom:
 
-x
+>> x
 
 
 2. LAUNCH OCT GUI
@@ -37,8 +39,8 @@ x
 
 Open a new terminal tab:
 
-cd oct-engine
-./build/oct_gui
+>> cd oct-engine
+>> ./build/oct_gui
 
 Configure the acquisition parameters in the GUI and start the session.
 
@@ -50,29 +52,24 @@ Stop the current acquisition session in the GUI.
 
 Open a new terminal tab:
 
-cd bitflow/sdk/64b/bin/
-./SimpleCom -x 0 | stdbuf -o0 cat -v
+>> cd bitflow/sdk/64b/bin/
+>> ./SimpleCom -x 0 | stdbuf -o0 cat -v
 
-You DO NOT need to enter "w mode 8576" again unless the camera
-has been reset or power-cycled.
+You DO NOT need to enter "w mode 8576" or "w tint 300" again
+unless the camera has been reset or power-cycled, or its
+settings have been changed.
 
-Enter the commands for the desired A-line rate:
+Enter the command for the desired A-line rate:
 
 250 kHz:
-w tint 300
-w tper 400
+>> w tper 400
 
 125 kHz:
-w tper 800
-w tint 700
-
-IMPORTANT:
-When switching from 125 kHz to 250 kHz, reduce tint first.
-When switching from 250 kHz to 125 kHz, increase tper first.
+>> w tper 800
 
 Exit SimpleCom:
 
-x
+>> x
 
 Return to the OCT GUI, update the A-line rate if needed,
 and start a new acquisition session.
@@ -84,7 +81,7 @@ and start a new acquisition session.
 Rate       tper    tint    Line Period    Integration Time
 ----------------------------------------------------------
 250 kHz    400     300     4.00 us        3.00 us
-125 kHz    800     700     8.00 us        7.00 us
+125 kHz    800     300     8.00 us        3.00 us
 
 
 NOTES
@@ -94,5 +91,7 @@ NOTES
 - tint controls the integration (exposure) time.
 - Both registers use units of 0.01 microseconds.
 - A-line rate (Hz) = 100,000,000 / tper.
+- tint remains 300 for both A-line rates.
+- Only tper needs to change when switching A-line rates.
 - w mode 8576 selects the 8-tap, 10-bit camera mode.
 - After rebooting or resetting the camera, repeat the initial setup.

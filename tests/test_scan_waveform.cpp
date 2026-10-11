@@ -217,14 +217,153 @@ void testForwardScanMonotonic() {
 
 void testFlybackMonotonic() {
     const std::vector<double> x = oct::buildGalvoXWaveform(testedScan());
-    // Strictly falling from the last active sample through the whole flyback.
+    // Strictly falling from the last active sample through the return part.
+    // flyback 150 -> return 105, so the last return sample is 1024+104=1128.
     bool falling = true;
-    for (std::size_t i = 1023; i + 1 < 1174; i++) {
+    for (std::size_t i = 1023; i < 1128; i++) {
         if (!(x[i + 1] < x[i])) {
             falling = false;
         }
     }
     CHECK(falling);
+
+    // The hold that follows never moves.
+    bool held = true;
+    for (std::size_t i = 1128; i < 1174; i++) {
+        if (x[i] != -1.5) {
+            held = false;
+        }
+    }
+    CHECK(held);
+}
+
+// The flyback splits 70% return / 30% hold, by integer arithmetic.
+void testFlybackSplitCounts() {
+    CHECK(oct::kFlybackHoldPercent == 30);
+
+    CHECK(oct::flybackReturnSamples(150) == 105);
+    CHECK(oct::flybackHoldSamples(150) == 45);
+    CHECK(oct::flybackReturnSamples(150) + oct::flybackHoldSamples(150) == 150);
+
+    CHECK(oct::flybackReturnSamples(300) == 210);
+    CHECK(oct::flybackHoldSamples(300) == 90);
+    CHECK(oct::flybackReturnSamples(300) + oct::flybackHoldSamples(300) == 300);
+
+    // floor(), and the two parts always add back up to the whole flyback.
+    bool exact = true;
+    for (std::size_t flyback = 1; flyback <= 1000; flyback++) {
+        const std::size_t hold = oct::flybackHoldSamples(flyback);
+        const std::size_t ret = oct::flybackReturnSamples(flyback);
+        if (hold != (flyback * 30) / 100) { exact = false; }
+        if (hold + ret != flyback) { exact = false; }
+        if (ret < 1) { exact = false; }
+    }
+    CHECK(exact);
+
+    // The split is computed without forming flybackSamples * 30, so a value
+    // that would overflow that product still splits correctly.
+    const std::size_t huge = std::numeric_limits<std::size_t>::max() / 2;
+    CHECK(oct::flybackHoldSamples(huge) + oct::flybackReturnSamples(huge) == huge);
+    CHECK(oct::flybackHoldSamples(huge) < huge);
+}
+
+// The hold is the tail of the flyback, at exactly xMin, and costs no samples.
+void testFlybackHoldWaveform() {
+    const oct::GalvoScanParameters scan = testedScan();
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+
+    const std::size_t returnSamples = oct::flybackReturnSamples(scan.flybackSamples);
+    const std::size_t holdSamples = oct::flybackHoldSamples(scan.flybackSamples);
+    CHECK(returnSamples == 105);
+    CHECK(holdSamples == 45);
+
+    // No samples were added anywhere.
+    CHECK(x.size() == 1174);
+    CHECK(x.size() == scan.activeLines + scan.flybackSamples);
+    CHECK(oct::scanCycleSamples(scan) == 1174);
+
+    // The active sweep is untouched: both endpoints and a midpoint.
+    CHECK(x[0] == -1.5);
+    CHECK(x[1023] == 1.5);
+    CHECK(std::fabs(x[512] - (-1.5 + 3.0 * 512.0 / 1023.0)) < 1e-12);
+
+    // The return ends exactly at xMin, and only at its last sample.
+    CHECK(x[1024 + returnSamples - 1] == -1.5);
+    CHECK(x[1024 + returnSamples - 2] > -1.5);
+
+    // Every hold sample is exactly xMin, including the final one.
+    bool allMin = true;
+    for (std::size_t j = 0; j < holdSamples; j++) {
+        if (x[1024 + returnSamples + j] != -1.5) {
+            allMin = false;
+        }
+    }
+    CHECK(allMin);
+    CHECK(x[1173] == -1.5);
+
+    // No step between the return and the hold, and none at the wrap.
+    CHECK(x[1024 + returnSamples] == x[1024 + returnSamples - 1]);
+    CHECK(x[1173] == x[0]);
+}
+
+// flyback = 300 splits 210/90 on a waveform, not just in the helper.
+void testFlybackHoldAtThreeHundred() {
+    oct::GalvoScanParameters scan = testedScan();
+    scan.flybackSamples = 300;
+
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+    CHECK(oct::scanCycleSamples(scan) == 1324);
+    CHECK(x.size() == 1324);
+    CHECK(oct::flybackReturnSamples(300) == 210);
+    CHECK(oct::flybackHoldSamples(300) == 90);
+
+    CHECK(x[1023] == 1.5);              // active sweep unchanged
+    CHECK(x[1024 + 209] == -1.5);       // last return sample
+    CHECK(x[1024 + 208] > -1.5);
+
+    bool allMin = true;
+    for (std::size_t j = 210; j < 300; j++) {
+        if (x[1024 + j] != -1.5) {
+            allMin = false;
+        }
+    }
+    CHECK(allMin);
+    CHECK(x[1323] == -1.5);
+}
+
+// Small flyback values: no division by zero, no out-of-bounds write, and the
+// hold only appears once there are enough samples for one.
+void testSmallFlybackHold() {
+    oct::GalvoScanParameters scan = testedScan();
+    scan.activeLines = 4;
+    scan.xMinVolts = -1.0;
+    scan.xMaxVolts = 1.0;
+
+    // 1, 2 and 3 flyback samples all round the 30% hold down to zero, so the
+    // flyback is still pure return and the last sample is still xMin.
+    for (std::size_t flyback = 1; flyback <= 3; flyback++) {
+        scan.flybackSamples = flyback;
+        CHECK(oct::flybackHoldSamples(flyback) == 0);
+        CHECK(oct::flybackReturnSamples(flyback) == flyback);
+
+        const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+        CHECK(x.size() == 4 + flyback);
+        CHECK(x[3] == 1.0);                 // active sweep still reaches xMax
+        CHECK(x[x.size() - 1] == -1.0);     // and the cycle still ends home
+    }
+
+    // 4 is the first flyback with a hold: 3 return + 1 hold.
+    scan.flybackSamples = 4;
+    CHECK(oct::flybackReturnSamples(4) == 3);
+    CHECK(oct::flybackHoldSamples(4) == 1);
+
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+    CHECK(x.size() == 8);
+    CHECK(x[3] == 1.0);
+    CHECK(std::fabs(x[4] - (1.0 / 3.0)) < 1e-12);    // return, 2/3 of the span left
+    CHECK(std::fabs(x[5] - (-1.0 / 3.0)) < 1e-12);
+    CHECK(x[6] == -1.0);                              // return lands home
+    CHECK(x[7] == -1.0);                              // the single hold sample
 }
 
 void testNoWrapDiscontinuity() {
@@ -776,6 +915,34 @@ void testTwoBScanVolume() {
     CHECK(y[1174 + 1173] == -1.0);   // final flyback +1 -> -1
 }
 
+// The X hold does not reach Y: Y still steps across the whole flyback.
+void testYUnaffectedByXHold() {
+    const oct::GalvoScanParameters scan = volumeScan(5);
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+
+    // B-scan 0 runs Y from -1.0 to -0.5 over all 150 flyback samples, so at
+    // the end of X's 105-sample return Y is only 105/150 of the way there.
+    CHECK(oct::galvoYPosition(scan, 0) == -1.0);
+    CHECK(oct::galvoYPosition(scan, 1) == -0.5);
+    CHECK(std::fabs(y[1128] - (-1.0 + 0.5 * 105.0 / 150.0)) < 1e-12);
+    CHECK(y[1173] == -0.5);
+
+    // X is already parked at that point: the two axes do different things
+    // during the hold, which is the whole point of the change.
+    CHECK(x[1128] == -1.5);
+    CHECK(x[1173] == -1.5);
+
+    // Y is still perfectly still for the active sweep.
+    bool stillDuringActive = true;
+    for (std::size_t i = 0; i < 1024; i++) {
+        if (y[i] != -1.0) {
+            stillDuringActive = false;
+        }
+    }
+    CHECK(stillDuringActive);
+}
+
 // H. Every B-scan repeats the original single-B-scan X trajectory exactly.
 void testXRepeatsPerBScan() {
     const std::vector<double> single = oct::buildGalvoXWaveform(testedScan());
@@ -841,6 +1008,10 @@ int main() {
     testTestedConfiguration();
     testForwardScanMonotonic();
     testFlybackMonotonic();
+    testFlybackSplitCounts();
+    testFlybackHoldWaveform();
+    testFlybackHoldAtThreeHundred();
+    testSmallFlybackHold();
     testNoWrapDiscontinuity();
     testFlybackDoesNotDuplicateMax();
     testGalvoParameterValidation();
@@ -864,6 +1035,7 @@ int main() {
     testYHeldDuringActiveScans();
     testYStepsDuringFlyback();
     testTwoBScanVolume();
+    testYUnaffectedByXHold();
     testXRepeatsPerBScan();
     testVolumeInterleaving();
     testVolumeOverflowRejected();

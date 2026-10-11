@@ -54,7 +54,22 @@ std::size_t volumeSampleCount(const GalvoScanParameters& parameters);
 //   yStepsPerVolume >= 2   ->  y[s] = -yAmplitude + 2*yAmplitude*s/(N-1)
 double galvoYPosition(const GalvoScanParameters& parameters, std::size_t yStepIndex);
 
-// X repeats single-B-scan trajectory once per B-scan.
+// The tail of each flyback holds X at xMinVolts instead of still ramping, so
+// the physical galvo has time to settle before the next active sweep starts.
+// This splits the existing flybackSamples; it does not add any.
+constexpr std::size_t kFlybackHoldPercent = 30;
+
+// The flyback split, by integer arithmetic only:
+//   hold   = floor(flybackSamples * kFlybackHoldPercent / 100)
+//   return = flybackSamples - hold
+// Their sum is always flybackSamples, and return is at least 1 for every
+// flybackSamples >= 1, which validation already requires.
+std::size_t flybackHoldSamples(std::size_t flybackSamples);
+std::size_t flybackReturnSamples(std::size_t flybackSamples);
+
+// X repeats single-B-scan trajectory once per B-scan: the active sweep from
+// xMin to xMax, the return to xMin over flybackReturnSamples, then
+// flybackHoldSamples samples parked exactly at xMin.
 std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters);
 
 // Y holds its step's position through each B-scan's active samples. The

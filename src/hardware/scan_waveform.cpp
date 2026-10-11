@@ -84,6 +84,20 @@ void validateGalvoScanParameters(const GalvoScanParameters& parameters) {
     }
 }
 
+std::size_t flybackHoldSamples(std::size_t flybackSamples) {
+    // floor(flybackSamples * kFlybackHoldPercent / 100)
+    const std::size_t whole = flybackSamples / 100;
+    const std::size_t remainder = flybackSamples % 100;
+
+    return whole * kFlybackHoldPercent + (remainder * kFlybackHoldPercent) / 100;
+}
+
+std::size_t flybackReturnSamples(std::size_t flybackSamples) {
+    // The hold is always a strict fraction of the flyback, so this never
+    // underflows and is at least 1 whenever flybackSamples is.
+    return flybackSamples - flybackHoldSamples(flybackSamples);
+}
+
 std::size_t scanCycleSamples(const GalvoScanParameters& parameters) {
     validateGalvoScanParameters(parameters);
     return parameters.activeLines + parameters.flybackSamples;
@@ -152,10 +166,19 @@ std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
             waveform[base + i] = parameters.xMinVolts + span * t;
         }
 
-        // Flyback
-        for (std::size_t j = 0; j < parameters.flybackSamples; j++) {
-            const double t = static_cast<double>(j + 1) / static_cast<double>(parameters.flybackSamples);
+        // Flyback: return to xMin over the first part of it, then hold
+        // there so the galvo settles before the next sweep starts.
+        const std::size_t returnSamples = flybackReturnSamples(parameters.flybackSamples);
+
+        for (std::size_t j = 0; j + 1 < returnSamples; j++) {
+            const double t = static_cast<double>(j + 1) / static_cast<double>(returnSamples);
             waveform[base + parameters.activeLines + j] = parameters.xMaxVolts - span * t;
+        }
+
+        waveform[base + parameters.activeLines + returnSamples - 1] = parameters.xMinVolts;
+
+        for (std::size_t j = returnSamples; j < parameters.flybackSamples; j++) {
+            waveform[base + parameters.activeLines + j] = parameters.xMinVolts;
         }
     }
 
