@@ -5,12 +5,14 @@
 #include <QCloseEvent>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -24,6 +26,8 @@ namespace {
 // The image label never shrinks the window below this.
 constexpr int kMinimumImageWidth = 512;
 constexpr int kMinimumImageHeight = 512;
+
+constexpr int kMinimumStatusHeight = 180;
 
 QString stateName(oct::OctSessionState state) {
     switch (state) {
@@ -149,20 +153,34 @@ void OctMainWindow::buildUi() {
     leftLayout->addWidget(buttonRow);
 
     QGroupBox* const statusBox = new QGroupBox(QStringLiteral("Status"), leftPanel);
-    QVBoxLayout* const statusLayout = new QVBoxLayout(statusBox);
-    statusLabel_ = new QLabel(QStringLiteral("Idle"), statusBox);
-    processingLabel_ = new QLabel(QStringLiteral("Processing: no data yet"), statusBox);
-    previewLabel_ = new QLabel(QStringLiteral("Preview: no data yet"), statusBox);
-    messageLabel_ = new QLabel(QString(), statusBox);
+    QVBoxLayout* const statusBoxLayout = new QVBoxLayout(statusBox);
+
+    QScrollArea* const statusScroll = new QScrollArea(statusBox);
+    statusScroll->setWidgetResizable(true);
+    statusScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    statusScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    statusScroll->setFrameShape(QFrame::NoFrame);
+    statusScroll->setMinimumHeight(kMinimumStatusHeight);
+
+    QWidget* const statusContent = new QWidget(statusScroll);
+    QVBoxLayout* const statusLayout = new QVBoxLayout(statusContent);
+    statusLayout->setContentsMargins(0, 0, 0, 0);
+    statusLabel_ = new QLabel(QStringLiteral("Idle"), statusContent);
+    processingLabel_ = new QLabel(QStringLiteral("Processing: no data yet"), statusContent);
+    previewLabel_ = new QLabel(QStringLiteral("Preview: no data yet"), statusContent);
+    messageLabel_ = new QLabel(QString(), statusContent);
     processingLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     messageLabel_->setWordWrap(true);
     statusLayout->addWidget(statusLabel_);
     statusLayout->addWidget(processingLabel_);
     statusLayout->addWidget(previewLabel_);
     statusLayout->addWidget(messageLabel_);
-    leftLayout->addWidget(statusBox);
+    statusLayout->addStretch(1);
 
-    leftLayout->addStretch(1);
+    statusScroll->setWidget(statusContent);
+    statusBoxLayout->addWidget(statusScroll);
+
+    leftLayout->addWidget(statusBox, 1);
     leftPanel->setMaximumWidth(420);
     rootLayout->addWidget(leftPanel);
 

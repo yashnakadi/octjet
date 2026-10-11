@@ -16,7 +16,8 @@ bitflow-examples/
 mcc-examples/
 
 # Documentations
-docs/
+docs/*
+!docs/oct-system-startup.txt
 
 # Editor and IDE settings
 .vscode/
