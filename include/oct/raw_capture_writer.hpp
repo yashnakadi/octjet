@@ -27,6 +27,7 @@ struct RawCaptureMetadata {
 
     std::size_t spectralSamplesPerALine = 0;
     std::size_t activeALinesPerBScan = 0;
+    std::size_t leadInALines = 0;
     std::size_t flybackALines = 0;
     std::size_t physicalALinesPerCameraFrame = 0;
 

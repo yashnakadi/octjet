@@ -54,6 +54,7 @@ bool OctSession::takePendingDispersion(float& c2, float& c3) {
 GalvoScanParameters galvoScanFor(const OctSessionConfig& config) {
     GalvoScanParameters scan;
     scan.activeLines = config.activeLines;
+    scan.leadInSamples = config.leadInSamples;
     scan.flybackSamples = config.flybackSamples;
     scan.xMinVolts = config.xMinVolts;
     scan.xMaxVolts = config.xMaxVolts;

@@ -103,6 +103,7 @@ void OctMainWindow::buildUi() {
     yAmplitudeEdit_ = new QLineEdit(QStringLiteral("1.0"), configBox);
     yStepsPerVolumeEdit_ = new QLineEdit(QStringLiteral("1"), configBox);
     bScansPerYStepEdit_ = new QLineEdit(QStringLiteral("1"), configBox);
+    leadInSamplesEdit_ = new QLineEdit(QStringLiteral("0"), configBox);
     flybackSamplesEdit_ = new QLineEdit(QStringLiteral("150"), configBox);
 
     configLayout->addRow(QStringLiteral("Spectral samples:"), spectralSamplesEdit_);
@@ -116,6 +117,11 @@ void OctMainWindow::buildUi() {
     bScansPerYStepEdit_->setToolTip(QStringLiteral(
         "Repeated B-scans at each Y position. Only meaningful with more than one Y step."));
     configLayout->addRow(QStringLiteral("B-scans per Y step:"), bScansPerYStepEdit_);
+    leadInSamplesEdit_->setToolTip(QStringLiteral(
+        "Camera lines acquired before the active sweep, so X is already moving at the "
+        "imaging velocity at X min. Acquired but never reconstructed or saved. "
+        "0 starts the sweep at X min."));
+    configLayout->addRow(QStringLiteral("Lead-in samples:"), leadInSamplesEdit_);
     configLayout->addRow(QStringLiteral("Flyback samples:"), flybackSamplesEdit_);
     leftLayout->addWidget(configBox);
 
@@ -245,6 +251,7 @@ bool OctMainWindow::readConfig(oct::OctSessionConfig& config, QString& error) co
         {activeLinesEdit_, "Active A-lines", &config.activeLines},
         {yStepsPerVolumeEdit_, "Y steps per volume", &config.yStepsPerVolume},
         {bScansPerYStepEdit_, "B-scans per Y step", &config.bScansPerYStep},
+        {leadInSamplesEdit_, "Lead-in samples", &config.leadInSamples},
         {flybackSamplesEdit_, "Flyback samples", &config.flybackSamples},
         {volumesToSaveEdit_, "Volumes to save", &config.volumesToSave},
     };
@@ -306,6 +313,7 @@ void OctMainWindow::setConfigEnabled(bool enabled) {
     xMaxEdit_->setEnabled(enabled);
     yAmplitudeEdit_->setEnabled(enabled);
     yStepsPerVolumeEdit_->setEnabled(enabled);
+    leadInSamplesEdit_->setEnabled(enabled);
     flybackSamplesEdit_->setEnabled(enabled);
     volumesToSaveEdit_->setEnabled(enabled);
     outputDirectoryEdit_->setEnabled(enabled);

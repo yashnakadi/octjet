@@ -41,7 +41,7 @@ struct BitFlowRoiRequest {
     std::uint32_t hROIoffset = 0;
     std::uint32_t hROIsize = 0;   // pixels in one camera line
     std::uint32_t vROIoffset = 0;
-    std::uint32_t vROIsize = 0;   // physical lines in one DMA frame
+    std::uint32_t vROIsize = 0;   // physical lines in one DMA frame (lead-in + active + flyback)
 };
 
 // Builds the ROI request for an acquisition geometry, rejecting anything

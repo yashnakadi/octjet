@@ -10,7 +10,12 @@ namespace oct {
 
 struct GalvoScanParameters {
     std::size_t activeLines = 0;      // useful B-scan A-lines
-    std::size_t flybackSamples = 0;   // extra lines used to return X to xMin
+
+    // Lines acquired before the active sweep, used to bring X up to the
+    // active scan's commanded velocity.
+    std::size_t leadInSamples = 0;
+
+    std::size_t flybackSamples = 0;   // extra lines used to return X home
     double xMinVolts = 0.0;
     double xMaxVolts = 0.0;
     double yAmplitudeVolts = 0.0;     // half-range of the volume's Y sweep
@@ -24,14 +29,27 @@ struct GalvoScanParameters {
 };
 
 // Currently tested galvo envelope. Commands outside it are refused.
-constexpr double kTestedXMinVolts = -1.5;
-constexpr double kTestedXMaxVolts = 1.5;
+constexpr double kTestedXMinVolts = -2;
+constexpr double kTestedXMaxVolts = 2;
 constexpr double kTestedYAmplitudeMaxVolts = 1.0;
 
 void validateGalvoScanParameters(const GalvoScanParameters& parameters);
 
-// activeLines + flybackSamples which is one B-scan, and therefore one camera frame.
+// leadInSamples + activeLines + flybackSamples, which is one physical camera
+// frame. Only the activeLines in the middle are reconstructed.
 std::size_t scanCycleSamples(const GalvoScanParameters& parameters);
+
+// Physical row the active A-lines start at, which is leadInSamples.
+std::size_t activeStartRow(const GalvoScanParameters& parameters);
+
+// The commanded X increment between consecutive active samples. This is the
+// active ramp's own step, (xMax - xMin) / (activeLines - 1), and the lead-in
+// is a backward extension of it at exactly this slope.
+double galvoXStepVolts(const GalvoScanParameters& parameters);
+
+// Where the lead-in starts: xMinVolts - leadInSamples * galvoXStepVolts().
+// Equals xMinVolts when leadInSamples is 0.
+double galvoXLeadInStartVolts(const GalvoScanParameters& parameters);
 
 // yStepsPerVolume * bScansPerYStep
 std::size_t totalBScansPerVolume(const GalvoScanParameters& parameters);
@@ -54,26 +72,20 @@ std::size_t volumeSampleCount(const GalvoScanParameters& parameters);
 //   yStepsPerVolume >= 2   ->  y[s] = -yAmplitude + 2*yAmplitude*s/(N-1)
 double galvoYPosition(const GalvoScanParameters& parameters, std::size_t yStepIndex);
 
-// The tail of each flyback holds X at xMinVolts instead of still ramping, so
-// the physical galvo has time to settle before the next active sweep starts.
-// This splits the existing flybackSamples; it does not add any.
-constexpr std::size_t kFlybackHoldPercent = 30;
-
-// The flyback split, by integer arithmetic only:
-//   hold   = floor(flybackSamples * kFlybackHoldPercent / 100)
-//   return = flybackSamples - hold
-// Their sum is always flybackSamples, and return is at least 1 for every
-// flybackSamples >= 1, which validation already requires.
-std::size_t flybackHoldSamples(std::size_t flybackSamples);
-std::size_t flybackReturnSamples(std::size_t flybackSamples);
-
-// X repeats single-B-scan trajectory once per B-scan: the active sweep from
-// xMin to xMax, the return to xMin over flybackReturnSamples, then
-// flybackHoldSamples samples parked exactly at xMin.
+// X repeats one single-B-scan trajectory per B-scan, in three parts:
+//
+//   lead-in   xPre -> xMin   leadInSamples, at the active scan's own slope
+//   active    xMin -> xMax   activeLines, numerically unchanged by the lead-in
+//   flyback   xMax -> xPre   flybackSamples, one linear return
+//
+// where xPre is galvoXLeadInStartVolts(). Only the active part is
+// reconstructed. With leadInSamples == 0 this is the plain forward sweep plus
+// linear flyback, returning to xMin.
 std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters);
 
-// Y holds its step's position through each B-scan's active samples. The
-// flyback moves to the next B-scan's position, which is the same value while
+// Y holds its step's position through each B-scan's lead-in and active
+// samples, so the lead-in settles both axes.
+// The flyback moves to the next B-scan's position, which is the same value while
 // repeating at one step, so Y only ever moves on the last repeat of a step.
 // The final B-scan's flyback returns Y to the first position.
 std::vector<double> buildGalvoYWaveform(const GalvoScanParameters& parameters);

@@ -206,7 +206,10 @@ void OctSession::run() {
     log(OctLogLevel::Info, "scan: " + std::to_string(config_.yStepsPerVolume) +
         " Y step(s) x " + std::to_string(config_.bScansPerYStep) + " B-scan(s) per step = " +
         std::to_string(totalBScansPerVolume(config_)) + " B-scan(s) per volume, " +
-        std::to_string(scanCycleSamples_) + " samples per B-scan, " +
+        std::to_string(scanCycleSamples_) + " samples per B-scan (" +
+        std::to_string(config_.leadInSamples) + " lead-in + " +
+        std::to_string(config_.activeLines) + " active + " +
+        std::to_string(config_.flybackSamples) + " flyback), " +
         std::to_string(volumeSampleCount_) + " per volume");
 
     log(OctLogLevel::Info, "dma buffers: " + std::to_string(source.bufferCount()));
@@ -377,6 +380,12 @@ void OctSession::run() {
         // Decided before processing
         const bool generatePreview = ((processedFrames_ + 1) % kPreviewEveryNthFrame) == 0;
 
+        // The reconstructed window: activeLines rows starting after the
+        // lead-in. Raw capture saves exactly these rows, so it is derived
+        // from the same view rather than from the frame's base pointer.
+        const CudaRawFrameView activeFrame =
+            activeView(acquired.frame, config_.leadInSamples, processingDims_);
+
         // --- Raw capture copy ---------------------------------------------
         if (capture) {
             std::uint16_t* const captureDestination = capture->destinationForCurrentFrame();
@@ -388,11 +397,9 @@ void OctSession::run() {
                         " volume(s) (" + std::to_string(capture->plan().targetFrames) + " B-scans)");
                 }
 
-                std::memcpy(captureDestination, acquired.frame.data(), capture->plan().bytesPerBScan);
+                std::memcpy(captureDestination, activeFrame.data(), capture->plan().bytesPerBScan);
             }
         }
-
-        const CudaRawFrameView activeFrame = activePrefixView(acquired.frame, processingDims_);
 
         const auto processingStart = std::chrono::steady_clock::now();
         pipeline.processToDevice(activeFrame, generatePreview);
@@ -527,6 +534,7 @@ void OctSession::run() {
         metadata.totalBScans = capture->plan().targetFrames;
         metadata.spectralSamplesPerALine = capture->plan().spectralSamples;
         metadata.activeALinesPerBScan = capture->plan().activeLines;
+        metadata.leadInALines = config_.leadInSamples;
         metadata.flybackALines = config_.flybackSamples;
         metadata.physicalALinesPerCameraFrame = scanCycleSamples_;
         metadata.cameraBitDepth = kBitFlowBitsPerPixel;

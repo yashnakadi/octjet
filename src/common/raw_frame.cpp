@@ -61,22 +61,30 @@ RawFrame RawFrame::allocate(FrameDimensions dims) {
     return RawFrame(dims, std::vector<std::uint16_t>(dims.sampleCount(), 0));
 }
 
-CudaRawFrameView activePrefixView(const CudaRawFrameView& frame, FrameDimensions activeDims) {
+CudaRawFrameView activeView(const CudaRawFrameView& frame, std::size_t startRow,
+    FrameDimensions activeDims) {
     const FrameDimensions frameDims = frame.dimensions();
 
     if (activeDims.spectralSamples != frameDims.spectralSamples) {
-        throw FrameError("active prefix spectral samples do not match the frame: prefix=" +
+        throw FrameError("active view spectral samples do not match the frame: view=" +
             std::to_string(activeDims.spectralSamples) + ", frame=" +
             std::to_string(frameDims.spectralSamples));
     }
 
-    if (activeDims.aLines > frameDims.aLines) {
-        throw FrameError("active prefix asks for more A-lines than the frame holds: prefix=" +
-            std::to_string(activeDims.aLines) + ", frame=" + std::to_string(frameDims.aLines));
+    if (startRow > frameDims.aLines) {
+        throw FrameError("active view starts past the end of the frame: startRow=" +
+            std::to_string(startRow) + ", frame=" + std::to_string(frameDims.aLines) + " A-lines");
     }
 
-    // Same base pointer, fewer rows. No copy and no allocation.
-    return CudaRawFrameView(frame.data(), activeDims);
+    // Written as a subtraction so the sum can never wrap.
+    if (activeDims.aLines > frameDims.aLines - startRow) {
+        throw FrameError("active view asks for more A-lines than the frame holds: startRow=" +
+            std::to_string(startRow) + " + view=" + std::to_string(activeDims.aLines) +
+            ", frame=" + std::to_string(frameDims.aLines));
+    }
+
+    const std::size_t offset = startRow * frameDims.spectralSamples;
+    return CudaRawFrameView(frame.data() + offset, activeDims);
 }
 
 FrameStats computeStats(const RawFrame& frame) {

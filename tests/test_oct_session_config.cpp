@@ -3,10 +3,12 @@
 // anywhere.
 #include "oct/oct_session.hpp"
 #include "oct/processing_error.hpp"
+#include "oct/raw_frame.hpp"
 #include "oct/scan_waveform.hpp"
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -300,6 +302,103 @@ void testCaptureConfiguration() {
     CHECK(plan.activeLines < oct::scanCycleSamples(scan));
 }
 
+// The lead-in reaches acquisition geometry, the processing view and the raw
+// capture, without touching what is reconstructed.
+void testLeadInConfiguration() {
+    // Default: no lead-in, and the physical frame is what it always was.
+    oct::OctSessionConfig config = testedConfig();
+    CHECK(config.leadInSamples == 0);
+    oct::validateOctSessionConfig(config);
+    CHECK(oct::scanCycleSamples(oct::galvoScanFor(config)) == 1174);
+
+    // 40 lead-in + 1024 active + 150 flyback = 1214 physical camera lines,
+    // but still 1024 reconstructed A-lines. The lead-in needs headroom below
+    // xMin, so this uses a narrower sweep than the full tested envelope.
+    config.leadInSamples = 40;
+    config.xMinVolts = -1.3;
+    config.xMaxVolts = 1.3;
+    oct::validateOctSessionConfig(config);
+
+    const oct::GalvoScanParameters scan = oct::galvoScanFor(config);
+    CHECK(scan.leadInSamples == 40);
+    CHECK(oct::scanCycleSamples(scan) == 1214);
+    CHECK(oct::activeStartRow(scan) == 40);
+    CHECK(oct::volumeSampleCount(scan) == 1214);
+
+    // Reconstruction width is untouched by the lead-in.
+    const oct::RawCapturePlan plan = oct::capturePlanFor(config);
+    CHECK(plan.activeLines == 1024);
+    CHECK(plan.spectralSamples == 2048);
+    CHECK(plan.samplesPerBScan == 2048u * 1024u);
+    CHECK(plan.bytesPerBScan == 2048u * 1024u * 2u);   // not 1214 lines
+
+    // The physical frame is taller than both the capture and the processing.
+    CHECK(plan.activeLines + config.leadInSamples + config.flybackSamples ==
+          oct::scanCycleSamples(scan));
+
+    // A lead-in that would drive X below the tested envelope is refused by the
+    // session, not just by the waveform builder.
+    oct::OctSessionConfig tooFar = testedConfig();
+    tooFar.leadInSamples = 1;                       // xMin is already -1.5 V
+    CHECK_THROWS(oct::validateOctSessionConfig(tooFar), "outside the tested galvo X range");
+
+    oct::OctSessionConfig overflow = testedConfig();
+    overflow.leadInSamples = std::numeric_limits<std::size_t>::max() - 1000;
+    CHECK_THROWS(oct::validateOctSessionConfig(overflow), "scan cycle length overflows");
+}
+
+// C and D. The processing view and the raw capture copy both start at the
+// lead-in offset and cover exactly the active rows.
+void testActiveViewAndCaptureOffset() {
+    const std::size_t spectralSamples = 8;      // small enough to check by hand
+    const std::size_t leadIn = 3;
+    const std::size_t activeLines = 4;
+    const std::size_t flyback = 2;
+    const std::size_t physicalLines = leadIn + activeLines + flyback;
+
+    // Every row is stamped with its own physical row index.
+    std::vector<std::uint16_t> frame(physicalLines * spectralSamples, 0);
+    for (std::size_t row = 0; row < physicalLines; row++) {
+        for (std::size_t k = 0; k < spectralSamples; k++) {
+            frame[row * spectralSamples + k] = static_cast<std::uint16_t>(row);
+        }
+    }
+
+    const oct::FrameDimensions acquisitionDims{spectralSamples, physicalLines};
+    const oct::FrameDimensions processingDims{spectralSamples, activeLines};
+    const oct::CudaRawFrameView acquired(frame.data(), acquisitionDims);
+    const oct::CudaRawFrameView active = oct::activeView(acquired, leadIn, processingDims);
+
+    // C. The view starts at physical row leadIn and holds exactly activeLines.
+    CHECK(active.data() == frame.data() + leadIn * spectralSamples);
+    CHECK(active.dimensions().aLines == activeLines);
+    CHECK(active.dimensions().spectralSamples == spectralSamples);
+    CHECK(active.sampleCount() == activeLines * spectralSamples);
+    CHECK(active.data()[0] == leadIn);                       // first row is row 3
+    CHECK(active.data()[active.sampleCount() - 1] == leadIn + activeLines - 1);
+
+    // D. The capture copies that same span, byte for byte.
+    const std::size_t bytesPerBScan = processingDims.byteCount();
+    std::vector<std::uint16_t> saved(activeLines * spectralSamples, 0xFFFF);
+    std::memcpy(saved.data(), active.data(), bytesPerBScan);
+
+    bool savedRowsAreActive = true;
+    for (std::size_t row = 0; row < activeLines; row++) {
+        for (std::size_t k = 0; k < spectralSamples; k++) {
+            if (saved[row * spectralSamples + k] != leadIn + row) { savedRowsAreActive = false; }
+        }
+    }
+    CHECK(savedRowsAreActive);
+
+    // No lead-in row and no flyback row made it into the capture.
+    bool noDiscardedRows = true;
+    for (std::uint16_t value : saved) {
+        if (value < leadIn || value >= leadIn + activeLines) { noDiscardedRows = false; }
+    }
+    CHECK(noDiscardedRows);
+    CHECK(saved.size() * sizeof(std::uint16_t) == bytesPerBScan);
+}
+
 // GPU processing, its amortized preview share, and the two derived rates.
 // All pure arithmetic on OctSessionStats, so it runs anywhere.
 // Live dispersion requests travelling from a frontend to the worker.
@@ -534,6 +633,8 @@ int main() {
     testAcquisitionGeometryEnforced();
     testVolumeConfiguration();
     testCaptureConfiguration();
+    testLeadInConfiguration();
+    testActiveViewAndCaptureOffset();
     testPendingDispersionRequest();
     testInitialDispersionComesFromConfig();
     testDerivedProcessingMetrics();

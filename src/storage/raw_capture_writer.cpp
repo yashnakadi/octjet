@@ -158,9 +158,11 @@ std::string buildCaptureMetadataJson(const RawCaptureMetadata& metadata) {
         std::to_string(metadata.spectralSamplesPerALine) + ",\n";
     json += "  \"active_a_lines_per_b_scan\": " +
         std::to_string(metadata.activeALinesPerBScan) + ",\n";
+    json += "  \"lead_in_samples\": " + std::to_string(metadata.leadInALines) + ",\n";
     json += "  \"flyback_a_lines\": " + std::to_string(metadata.flybackALines) + ",\n";
     json += "  \"physical_a_lines_per_camera_frame\": " +
         std::to_string(metadata.physicalALinesPerCameraFrame) + ",\n";
+    json += "  \"saved_lead_in\": false,\n";
     json += "  \"saved_flyback\": false,\n";
 
     json += "  \"raw_storage_type\": \"uint16\",\n";

@@ -73,12 +73,10 @@ void validateBitFlowGeometry(const FrameDimensions& dims, const BitFlowGeometry&
             std::to_string(dims.spectralSamples) + ", got " + std::to_string(actual.hROIsize));
     }
 
-    // vROIsize is the number of camera lines BitFlow groups into one DMA 
-    // frame which is the active A-lines plus the flyback lines.
     if (actual.vROIsize != dims.aLines) {
         throw ProcessingError("BitFlow reported unexpected frame height: expected vROIsize " +
             std::to_string(dims.aLines) +
-            " physical acquisition lines (active A-lines plus flyback lines), got " +
+            " physical acquisition lines (lead-in plus active A-lines plus flyback lines), got " +
             std::to_string(actual.vROIsize) +
             ". The engine requests this height at runtime, so the board refused it rather than"
             " the configuration file being wrong");

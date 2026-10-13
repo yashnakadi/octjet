@@ -70,7 +70,9 @@ public:
     std::uint16_t sample(std::size_t aLine, std::size_t k) const;
 };
 
-CudaRawFrameView activePrefixView(const CudaRawFrameView& frame, FrameDimensions activeDims);
+// Pointer offset of the same buffer.
+CudaRawFrameView activeView(const CudaRawFrameView& frame, std::size_t startRow,
+    FrameDimensions activeDims);
 
 struct FrameStats {
     std::uint16_t min = 0;

@@ -23,6 +23,10 @@ struct OctSessionConfig {
     std::string calibrationPath;
     std::size_t spectralSamples = 2048;
     std::size_t activeLines = 1024;
+
+    // Camera lines acquired ahead of the active sweep so X is already moving
+    // at the imaging velocity at xMin. Never reconstructed or saved.
+    std::size_t leadInSamples = 0;
     float c2 = 0.0f;
     float c3 = 0.0f;
     double xMinVolts = -1.5;
@@ -222,8 +226,12 @@ public:
     void setPreviewCallback(PreviewCallback callback) { previewCallback_ = std::move(callback); }
 
     const OctSessionConfig& config() const noexcept { return config_; }
-    // One B-scan, and therefore one camera frame.
+    // leadInSamples + activeLines + flybackSamples: one B-scan, and
+    // therefore one physical camera frame.
     std::size_t scanCycleSamples() const noexcept { return scanCycleSamples_; }
+
+    // Physical row the reconstructed A-lines start at.
+    std::size_t activeStartRow() const noexcept { return config_.leadInSamples; }
     // Samples for whole volume, the length of the AO waveform the MCC repeats.
     std::size_t volumeSampleCount() const noexcept { return volumeSampleCount_; }
     std::size_t depthBins() const noexcept { return depthBins_; }

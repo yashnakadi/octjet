@@ -48,11 +48,36 @@ void validateGalvoScanParameters(const GalvoScanParameters& parameters) {
         throw ProcessingError("galvo Y amplitude is outside the tested range");
     }
 
-    // activeLines + flybackSamples must not overflow.
     if (parameters.activeLines > std::numeric_limits<std::size_t>::max() - parameters.flybackSamples) {
         throw ProcessingError("scan cycle length overflows: activeLines=" +
             std::to_string(parameters.activeLines) + " + flybackSamples=" +
             std::to_string(parameters.flybackSamples));
+    }
+
+    const std::size_t forwardAndFlyback = parameters.activeLines + parameters.flybackSamples;
+    if (parameters.leadInSamples > std::numeric_limits<std::size_t>::max() - forwardAndFlyback) {
+        throw ProcessingError("scan cycle length overflows: leadInSamples=" +
+            std::to_string(parameters.leadInSamples) + " + activeLines=" +
+            std::to_string(parameters.activeLines) + " + flybackSamples=" +
+            std::to_string(parameters.flybackSamples));
+    }
+
+    // The lead-in extends X below xMin, so the voltage is checked.
+    if (parameters.leadInSamples > 0) {
+        const double step = (parameters.xMaxVolts - parameters.xMinVolts) /
+            static_cast<double>(parameters.activeLines - 1);
+        const double leadInStart =
+            parameters.xMinVolts - static_cast<double>(parameters.leadInSamples) * step;
+
+        if (!std::isfinite(leadInStart)) {
+            throw ProcessingError("the galvo X lead-in start voltage is not finite");
+        }
+
+        if (leadInStart < kTestedXMinVolts || leadInStart > kTestedXMaxVolts) {
+            throw ProcessingError("a lead-in of " + std::to_string(parameters.leadInSamples) +
+                " samples starts X at " + std::to_string(leadInStart) +
+                " V, which is outside the tested galvo X range");
+        }
     }
 
     // 1 is the non-volumetric case.
@@ -84,23 +109,25 @@ void validateGalvoScanParameters(const GalvoScanParameters& parameters) {
     }
 }
 
-std::size_t flybackHoldSamples(std::size_t flybackSamples) {
-    // floor(flybackSamples * kFlybackHoldPercent / 100)
-    const std::size_t whole = flybackSamples / 100;
-    const std::size_t remainder = flybackSamples % 100;
-
-    return whole * kFlybackHoldPercent + (remainder * kFlybackHoldPercent) / 100;
-}
-
-std::size_t flybackReturnSamples(std::size_t flybackSamples) {
-    // The hold is always a strict fraction of the flyback, so this never
-    // underflows and is at least 1 whenever flybackSamples is.
-    return flybackSamples - flybackHoldSamples(flybackSamples);
-}
-
 std::size_t scanCycleSamples(const GalvoScanParameters& parameters) {
     validateGalvoScanParameters(parameters);
-    return parameters.activeLines + parameters.flybackSamples;
+    return parameters.leadInSamples + parameters.activeLines + parameters.flybackSamples;
+}
+
+std::size_t activeStartRow(const GalvoScanParameters& parameters) {
+    validateGalvoScanParameters(parameters);
+    return parameters.leadInSamples;
+}
+
+double galvoXStepVolts(const GalvoScanParameters& parameters) {
+    validateGalvoScanParameters(parameters);
+    return (parameters.xMaxVolts - parameters.xMinVolts) /
+        static_cast<double>(parameters.activeLines - 1);
+}
+
+double galvoXLeadInStartVolts(const GalvoScanParameters& parameters) {
+    return parameters.xMinVolts -
+        static_cast<double>(parameters.leadInSamples) * galvoXStepVolts(parameters);
 }
 
 std::size_t totalBScansPerVolume(const GalvoScanParameters& parameters) {
@@ -155,30 +182,35 @@ std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
     std::vector<double> waveform(volumeSampleCount(parameters), 0.0);
 
     const double span = parameters.xMaxVolts - parameters.xMinVolts;
+    const double step = galvoXStepVolts(parameters);
+    const double leadInStart = galvoXLeadInStartVolts(parameters);
+    const std::size_t activeStart = parameters.leadInSamples;
+    const std::size_t flybackStart = activeStart + parameters.activeLines;
 
     // Every B-scan repeats the same trajectory; only Y differs between them.
     for (std::size_t bScan = 0; bScan < totalBScansPerVolume(parameters); bScan++) {
         const std::size_t base = bScan * cycleSamples;
 
-        // Active forward sweep
+        // Lead-in: the active ramp extended backwards at its own slope, so X
+        // is already moving at the imaging velocity when it reaches xMin.
+        // The last lead-in sample is one step before xMin.
+        for (std::size_t i = 0; i < parameters.leadInSamples; i++) {
+            const double stepsBeforeMin = static_cast<double>(parameters.leadInSamples - i);
+            waveform[base + i] = parameters.xMinVolts - stepsBeforeMin * step;
+        }
+
+        // Active forward sweep, unchanged by the lead-in.
         for (std::size_t i = 0; i < parameters.activeLines; i++) {
             const double t = static_cast<double>(i) / static_cast<double>(parameters.activeLines - 1);
-            waveform[base + i] = parameters.xMinVolts + span * t;
+            waveform[base + activeStart + i] = parameters.xMinVolts + span * t;
         }
 
-        // Flyback: return to xMin over the first part of it, then hold
-        // there so the galvo settles before the next sweep starts.
-        const std::size_t returnSamples = flybackReturnSamples(parameters.flybackSamples);
-
-        for (std::size_t j = 0; j + 1 < returnSamples; j++) {
-            const double t = static_cast<double>(j + 1) / static_cast<double>(returnSamples);
-            waveform[base + parameters.activeLines + j] = parameters.xMaxVolts - span * t;
-        }
-
-        waveform[base + parameters.activeLines + returnSamples - 1] = parameters.xMinVolts;
-
-        for (std::size_t j = returnSamples; j < parameters.flybackSamples; j++) {
-            waveform[base + parameters.activeLines + j] = parameters.xMinVolts;
+        // Flyback: one linear return to where the lead-in starts, which is
+        // xMin when there is no lead-in.
+        const double returnSpan = parameters.xMaxVolts - leadInStart;
+        for (std::size_t j = 0; j < parameters.flybackSamples; j++) {
+            const double t = static_cast<double>(j + 1) / static_cast<double>(parameters.flybackSamples);
+            waveform[base + flybackStart + j] = parameters.xMaxVolts - returnSpan * t;
         }
     }
 
@@ -203,15 +235,17 @@ std::vector<double> buildGalvoYWaveform(const GalvoScanParameters& parameters) {
         const std::size_t nextBScan = (bScan + 1) % totalBScans;
         const double nextY = galvoYPosition(parameters, yStepForBScan(parameters, nextBScan));
 
-        // Held exactly still for the whole active sweep: one B-scan is one Y plane.
-        for (std::size_t i = 0; i < parameters.activeLines; i++) {
+        // Held exactly still for the lead-in and the whole active sweep: one
+        // B-scan is one Y plane, and the lead-in settles Y as well as X.
+        const std::size_t heldSamples = parameters.leadInSamples + parameters.activeLines;
+        for (std::size_t i = 0; i < heldSamples; i++) {
             waveform[base + i] = currentY;
         }
 
         // Moved during flyback.
         for (std::size_t j = 0; j < parameters.flybackSamples; j++) {
             const double t = static_cast<double>(j + 1) / static_cast<double>(parameters.flybackSamples);
-            waveform[base + parameters.activeLines + j] = currentY + (nextY - currentY) * t;
+            waveform[base + heldSamples + j] = currentY + (nextY - currentY) * t;
         }
     }
 

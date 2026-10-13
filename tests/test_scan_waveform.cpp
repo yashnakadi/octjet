@@ -217,153 +217,252 @@ void testForwardScanMonotonic() {
 
 void testFlybackMonotonic() {
     const std::vector<double> x = oct::buildGalvoXWaveform(testedScan());
-    // Strictly falling from the last active sample through the return part.
-    // flyback 150 -> return 105, so the last return sample is 1024+104=1128.
+    // Strictly falling from the last active sample through the whole flyback:
+    // one linear return, with no hold tail of any kind.
     bool falling = true;
-    for (std::size_t i = 1023; i < 1128; i++) {
+    for (std::size_t i = 1023; i + 1 < 1174; i++) {
         if (!(x[i + 1] < x[i])) {
             falling = false;
         }
     }
     CHECK(falling);
 
-    // The hold that follows never moves.
-    bool held = true;
-    for (std::size_t i = 1128; i < 1174; i++) {
-        if (x[i] != -1.5) {
-            held = false;
+    // No repeated value anywhere in the flyback.
+    std::size_t atMin = 0;
+    for (std::size_t i = 1024; i < 1174; i++) {
+        if (x[i] == -1.5) {
+            atMin++;
         }
     }
-    CHECK(held);
+    CHECK(atMin == 1);
 }
 
-// The flyback splits 70% return / 30% hold, by integer arithmetic.
-void testFlybackSplitCounts() {
-    CHECK(oct::kFlybackHoldPercent == 30);
+// --- Lead-in ------------------------------------------------------------
 
-    CHECK(oct::flybackReturnSamples(150) == 105);
-    CHECK(oct::flybackHoldSamples(150) == 45);
-    CHECK(oct::flybackReturnSamples(150) + oct::flybackHoldSamples(150) == 150);
+// testedScan() spans the full tested envelope (-1.5 .. 1.5 V), so any lead-in
+// at all would start below kTestedXMinVolts and be refused. A lead-in needs
+// headroom below xMin, so these cases use a narrower sweep.
+constexpr double kLeadInXMin = -1.3;
+constexpr double kLeadInXMax = 1.3;
+constexpr double kLeadInStep = (kLeadInXMax - kLeadInXMin) / 1023.0;
 
-    CHECK(oct::flybackReturnSamples(300) == 210);
-    CHECK(oct::flybackHoldSamples(300) == 90);
-    CHECK(oct::flybackReturnSamples(300) + oct::flybackHoldSamples(300) == 300);
-
-    // floor(), and the two parts always add back up to the whole flyback.
-    bool exact = true;
-    for (std::size_t flyback = 1; flyback <= 1000; flyback++) {
-        const std::size_t hold = oct::flybackHoldSamples(flyback);
-        const std::size_t ret = oct::flybackReturnSamples(flyback);
-        if (hold != (flyback * 30) / 100) { exact = false; }
-        if (hold + ret != flyback) { exact = false; }
-        if (ret < 1) { exact = false; }
-    }
-    CHECK(exact);
-
-    // The split is computed without forming flybackSamples * 30, so a value
-    // that would overflow that product still splits correctly.
-    const std::size_t huge = std::numeric_limits<std::size_t>::max() / 2;
-    CHECK(oct::flybackHoldSamples(huge) + oct::flybackReturnSamples(huge) == huge);
-    CHECK(oct::flybackHoldSamples(huge) < huge);
+oct::GalvoScanParameters leadInScan(std::size_t leadInSamples) {
+    oct::GalvoScanParameters scan = testedScan();
+    scan.leadInSamples = leadInSamples;
+    scan.xMinVolts = kLeadInXMin;
+    scan.xMaxVolts = kLeadInXMax;
+    return scan;
 }
 
-// The hold is the tail of the flyback, at exactly xMin, and costs no samples.
-void testFlybackHoldWaveform() {
+// A. The default is no lead-in, and the waveform is the plain pre-lead-in one.
+void testNoLeadInByDefault() {
     const oct::GalvoScanParameters scan = testedScan();
+    CHECK(scan.leadInSamples == 0);
+    CHECK(oct::scanCycleSamples(scan) == 1024 + 150);
+    CHECK(oct::activeStartRow(scan) == 0);
+    CHECK(oct::galvoXLeadInStartVolts(scan) == -1.5);
+
     const std::vector<double> x = oct::buildGalvoXWaveform(scan);
-
-    const std::size_t returnSamples = oct::flybackReturnSamples(scan.flybackSamples);
-    const std::size_t holdSamples = oct::flybackHoldSamples(scan.flybackSamples);
-    CHECK(returnSamples == 105);
-    CHECK(holdSamples == 45);
-
-    // No samples were added anywhere.
     CHECK(x.size() == 1174);
-    CHECK(x.size() == scan.activeLines + scan.flybackSamples);
-    CHECK(oct::scanCycleSamples(scan) == 1174);
 
-    // The active sweep is untouched: both endpoints and a midpoint.
+    // Every sample is bit-identical to the original closed form, evaluated in
+    // the same order the generator uses: t first, then xMin + span * t.
+    bool matchesOriginal = true;
+    for (std::size_t i = 0; i < 1024; i++) {
+        const double t = static_cast<double>(i) / 1023.0;
+        if (x[i] != -1.5 + 3.0 * t) { matchesOriginal = false; }
+    }
+    for (std::size_t j = 0; j < 150; j++) {
+        const double t = static_cast<double>(j + 1) / 150.0;
+        if (x[1024 + j] != 1.5 - 3.0 * t) { matchesOriginal = false; }
+    }
+    CHECK(matchesOriginal);
+
     CHECK(x[0] == -1.5);
     CHECK(x[1023] == 1.5);
-    CHECK(std::fabs(x[512] - (-1.5 + 3.0 * 512.0 / 1023.0)) < 1e-12);
-
-    // The return ends exactly at xMin, and only at its last sample.
-    CHECK(x[1024 + returnSamples - 1] == -1.5);
-    CHECK(x[1024 + returnSamples - 2] > -1.5);
-
-    // Every hold sample is exactly xMin, including the final one.
-    bool allMin = true;
-    for (std::size_t j = 0; j < holdSamples; j++) {
-        if (x[1024 + returnSamples + j] != -1.5) {
-            allMin = false;
-        }
-    }
-    CHECK(allMin);
     CHECK(x[1173] == -1.5);
-
-    // No step between the return and the hold, and none at the wrap.
-    CHECK(x[1024 + returnSamples] == x[1024 + returnSamples - 1]);
-    CHECK(x[1173] == x[0]);
 }
 
-// flyback = 300 splits 210/90 on a waveform, not just in the helper.
-void testFlybackHoldAtThreeHundred() {
-    oct::GalvoScanParameters scan = testedScan();
-    scan.flybackSamples = 300;
+// The step is the active ramp's own increment, not a new denominator.
+void testActiveStepMatchesTheActiveRamp() {
+    const oct::GalvoScanParameters scan = testedScan();
+    const double step = oct::galvoXStepVolts(scan);
+    CHECK(step == 3.0 / 1023.0);
 
     const std::vector<double> x = oct::buildGalvoXWaveform(scan);
-    CHECK(oct::scanCycleSamples(scan) == 1324);
-    CHECK(x.size() == 1324);
-    CHECK(oct::flybackReturnSamples(300) == 210);
-    CHECK(oct::flybackHoldSamples(300) == 90);
-
-    CHECK(x[1023] == 1.5);              // active sweep unchanged
-    CHECK(x[1024 + 209] == -1.5);       // last return sample
-    CHECK(x[1024 + 208] > -1.5);
-
-    bool allMin = true;
-    for (std::size_t j = 210; j < 300; j++) {
-        if (x[1024 + j] != -1.5) {
-            allMin = false;
-        }
-    }
-    CHECK(allMin);
-    CHECK(x[1323] == -1.5);
+    CHECK(std::fabs((x[1] - x[0]) - step) < 1e-12);
+    CHECK(std::fabs((x[1023] - x[1022]) - step) < 1e-12);
 }
 
-// Small flyback values: no division by zero, no out-of-bounds write, and the
-// hold only appears once there are enough samples for one.
-void testSmallFlybackHold() {
-    oct::GalvoScanParameters scan = testedScan();
-    scan.activeLines = 4;
-    scan.xMinVolts = -1.0;
-    scan.xMaxVolts = 1.0;
+// B. A lead-in adds exactly its own samples, ahead of an unchanged active scan.
+void testLeadInGeometryAndActiveScan() {
+    // The same scan without a lead-in: its active samples must survive intact.
+    const std::vector<double> plain = oct::buildGalvoXWaveform(leadInScan(0));
 
-    // 1, 2 and 3 flyback samples all round the 30% hold down to zero, so the
-    // flyback is still pure return and the last sample is still xMin.
-    for (std::size_t flyback = 1; flyback <= 3; flyback++) {
-        scan.flybackSamples = flyback;
-        CHECK(oct::flybackHoldSamples(flyback) == 0);
-        CHECK(oct::flybackReturnSamples(flyback) == flyback);
+    for (std::size_t leadIn : {std::size_t{4}, std::size_t{10}, std::size_t{40}}) {
+        const oct::GalvoScanParameters scan = leadInScan(leadIn);
+        const double step = oct::galvoXStepVolts(scan);
+
+        CHECK(oct::scanCycleSamples(scan) == leadIn + 1024 + 150);
+        CHECK(oct::activeStartRow(scan) == leadIn);
 
         const std::vector<double> x = oct::buildGalvoXWaveform(scan);
-        CHECK(x.size() == 4 + flyback);
-        CHECK(x[3] == 1.0);                 // active sweep still reaches xMax
-        CHECK(x[x.size() - 1] == -1.0);     // and the cycle still ends home
+        CHECK(x.size() == leadIn + 1174);
+
+        // The active samples are bit-identical to the no-lead-in case.
+        bool activeUnchanged = true;
+        for (std::size_t i = 0; i < 1024; i++) {
+            if (x[leadIn + i] != plain[i]) { activeUnchanged = false; }
+        }
+        CHECK(activeUnchanged);
+        CHECK(x[leadIn] == kLeadInXMin);           // active sample 0 is still xMin
+        CHECK(x[leadIn + 1023] == kLeadInXMax);
+
+        // Exactly leadIn samples precede it, all below xMin and rising.
+        bool risingBelowMin = true;
+        for (std::size_t i = 0; i < leadIn; i++) {
+            if (!(x[i] < kLeadInXMin)) { risingBelowMin = false; }
+            if (i > 0 && !(x[i] > x[i - 1])) { risingBelowMin = false; }
+        }
+        CHECK(risingBelowMin);
+
+        // The last lead-in sample is one active step before xMin, and the
+        // boundary increment is the active scan's own increment.
+        CHECK(std::fabs(x[leadIn - 1] - (kLeadInXMin - step)) < 1e-12);
+        CHECK(std::fabs((x[leadIn] - x[leadIn - 1]) - step) < 1e-12);
+        CHECK(std::fabs((x[leadIn + 1] - x[leadIn]) - step) < 1e-12);
+
+        // The lead-in starts a whole lead-in's worth of steps below xMin.
+        CHECK(std::fabs(x[0] - (kLeadInXMin - static_cast<double>(leadIn) * step)) < 1e-12);
+        CHECK(x[0] == oct::galvoXLeadInStartVolts(scan));
+
+        // The whole lead-in plus active run is one constant-slope ramp.
+        bool oneSlope = true;
+        for (std::size_t i = 0; i + 1 < leadIn + 1024; i++) {
+            if (std::fabs((x[i + 1] - x[i]) - step) > 1e-12) { oneSlope = false; }
+        }
+        CHECK(oneSlope);
     }
+}
 
-    // 4 is the first flyback with a hold: 3 return + 1 hold.
-    scan.flybackSamples = 4;
-    CHECK(oct::flybackReturnSamples(4) == 3);
-    CHECK(oct::flybackHoldSamples(4) == 1);
-
+// B (continued). The flyback keeps its sample count and returns to the
+// lead-in start, falling the whole way with no xMin hold.
+void testFlybackReturnsToTheLeadInStart() {
+    const std::size_t leadIn = 10;
+    const oct::GalvoScanParameters scan = leadInScan(leadIn);
     const std::vector<double> x = oct::buildGalvoXWaveform(scan);
-    CHECK(x.size() == 8);
-    CHECK(x[3] == 1.0);
-    CHECK(std::fabs(x[4] - (1.0 / 3.0)) < 1e-12);    // return, 2/3 of the span left
-    CHECK(std::fabs(x[5] - (-1.0 / 3.0)) < 1e-12);
-    CHECK(x[6] == -1.0);                              // return lands home
-    CHECK(x[7] == -1.0);                              // the single hold sample
+
+    const std::size_t flybackStart = leadIn + 1024;
+    CHECK(x.size() - flybackStart == 150);          // flyback count unchanged
+
+    const double leadInStart = oct::galvoXLeadInStartVolts(scan);
+    CHECK(leadInStart < kLeadInXMin);
+
+    bool falling = true;
+    for (std::size_t i = flybackStart - 1; i + 1 < x.size(); i++) {
+        if (!(x[i + 1] < x[i])) { falling = false; }
+    }
+    CHECK(falling);
+
+    // It passes through xMin on the way rather than stopping there.
+    CHECK(std::fabs(x[x.size() - 1] - leadInStart) < 1e-12);
+    CHECK(x[x.size() - 1] < kLeadInXMin);
+
+    // No constant tail: the last two samples differ.
+    CHECK(x[x.size() - 1] != x[x.size() - 2]);
+
+    // And the cycle still wraps onto its own first sample.
+    CHECK(std::fabs(x[x.size() - 1] - x[0]) < 1e-12);
+}
+
+// F. Lead-in validation: zero is fine, overflow and an out-of-envelope start
+// are refused by the existing voltage rules.
+void testLeadInValidation() {
+    // Zero lead-in is valid and changes nothing.
+    oct::GalvoScanParameters scan = leadInScan(0);
+    CHECK(oct::scanCycleSamples(scan) == 1174);
+    CHECK(oct::galvoXLeadInStartVolts(scan) == kLeadInXMin);
+
+    // The physical line count includes the lead-in.
+    scan = leadInScan(40);
+    CHECK(oct::scanCycleSamples(scan) == 1214);
+    CHECK(oct::volumeSampleCount(scan) == 1214);
+    CHECK(std::fabs(oct::galvoXStepVolts(scan) - kLeadInStep) < 1e-15);
+
+    // activeLines and flybackSamples keep their own existing requirements.
+    scan = leadInScan(40); scan.activeLines = 1;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "at least 2 active");
+    scan = leadInScan(40); scan.flybackSamples = 0;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "at least one flyback");
+
+    // Three-way overflow.
+    scan = leadInScan(std::numeric_limits<std::size_t>::max() - 1000);
+    CHECK_THROWS(oct::scanCycleSamples(scan), "scan cycle length overflows");
+    CHECK_THROWS(oct::buildGalvoXWaveform(scan), "scan cycle length overflows");
+
+    // How many lead-in samples fit between xMin and the bottom of the tested
+    // envelope. Computed from the constants, not assumed.
+    const std::size_t headroom =
+        static_cast<std::size_t>((kLeadInXMin - oct::kTestedXMinVolts) / kLeadInStep);
+    CHECK(headroom > 40);
+
+    // Two samples past that drives X below kTestedXMinVolts, and every entry
+    // point refuses it rather than commanding it.
+    CHECK(kLeadInXMin - static_cast<double>(headroom + 2) * kLeadInStep < oct::kTestedXMinVolts);
+    scan = leadInScan(headroom + 2);
+    CHECK_THROWS(oct::scanCycleSamples(scan), "outside the tested galvo X range");
+    CHECK_THROWS(oct::buildGalvoXWaveform(scan), "outside the tested galvo X range");
+    CHECK_THROWS(oct::buildGalvoYWaveform(scan), "outside the tested galvo X range");
+    CHECK_THROWS(oct::volumeSampleCount(scan), "outside the tested galvo X range");
+
+    // The largest lead-in that still fits the envelope is accepted, and its
+    // start voltage passes the same check direct X commands pass.
+    scan = leadInScan(headroom);
+    CHECK(oct::galvoXLeadInStartVolts(scan) >= oct::kTestedXMinVolts);
+    oct::validateGalvoXCommandVolts(oct::galvoXLeadInStartVolts(scan));
+    CHECK(oct::scanCycleSamples(scan) == headroom + 1174);
+
+    // The full-envelope tested scan has no headroom at all: its xMin already
+    // sits on kTestedXMinVolts, so even one lead-in sample is refused.
+    scan = testedScan();
+    scan.leadInSamples = 1;
+    CHECK(scan.xMinVolts == oct::kTestedXMinVolts);
+    CHECK_THROWS(oct::scanCycleSamples(scan), "outside the tested galvo X range");
+
+    // A narrower sweep has a smaller step, so the same lead-in reaches less
+    // far and more of them fit.
+    scan = leadInScan(40);
+    scan.xMinVolts = -0.5;
+    scan.xMaxVolts = 0.5;
+    CHECK(std::fabs(oct::galvoXStepVolts(scan) - 1.0 / 1023.0) < 1e-15);
+    CHECK(oct::scanCycleSamples(scan) == 1214);
+    CHECK(oct::galvoXLeadInStartVolts(scan) > -0.6);
+}
+
+// E. Y is held at the active plane's value through the lead-in.
+void testYHeldThroughLeadIn() {
+    const std::size_t leadIn = 10;
+    oct::GalvoScanParameters scan = leadInScan(leadIn);
+    scan.yStepsPerVolume = 5;
+    scan.bScansPerYStep = 1;
+
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+    const std::size_t cycle = leadIn + 1174;
+    CHECK(y.size() == 5 * cycle);
+
+    // B-scan 1 sits at -0.5 and must hold it for the lead-in and the sweep.
+    const double plane = oct::galvoYPosition(scan, 1);
+    CHECK(plane == -0.5);
+
+    bool heldThroughLeadInAndActive = true;
+    for (std::size_t i = 0; i < leadIn + 1024; i++) {
+        if (y[cycle + i] != plane) { heldThroughLeadInAndActive = false; }
+    }
+    CHECK(heldThroughLeadInAndActive);
+
+    // The flyback still moves to the next plane over its own samples only.
+    CHECK(y[cycle + leadIn + 1024 - 1] == plane);   // still the plane at the sweep end
+    CHECK(y[cycle + cycle - 1] == oct::galvoYPosition(scan, 2));
 }
 
 void testNoWrapDiscontinuity() {
@@ -915,34 +1014,6 @@ void testTwoBScanVolume() {
     CHECK(y[1174 + 1173] == -1.0);   // final flyback +1 -> -1
 }
 
-// The X hold does not reach Y: Y still steps across the whole flyback.
-void testYUnaffectedByXHold() {
-    const oct::GalvoScanParameters scan = volumeScan(5);
-    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
-    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
-
-    // B-scan 0 runs Y from -1.0 to -0.5 over all 150 flyback samples, so at
-    // the end of X's 105-sample return Y is only 105/150 of the way there.
-    CHECK(oct::galvoYPosition(scan, 0) == -1.0);
-    CHECK(oct::galvoYPosition(scan, 1) == -0.5);
-    CHECK(std::fabs(y[1128] - (-1.0 + 0.5 * 105.0 / 150.0)) < 1e-12);
-    CHECK(y[1173] == -0.5);
-
-    // X is already parked at that point: the two axes do different things
-    // during the hold, which is the whole point of the change.
-    CHECK(x[1128] == -1.5);
-    CHECK(x[1173] == -1.5);
-
-    // Y is still perfectly still for the active sweep.
-    bool stillDuringActive = true;
-    for (std::size_t i = 0; i < 1024; i++) {
-        if (y[i] != -1.0) {
-            stillDuringActive = false;
-        }
-    }
-    CHECK(stillDuringActive);
-}
-
 // H. Every B-scan repeats the original single-B-scan X trajectory exactly.
 void testXRepeatsPerBScan() {
     const std::vector<double> single = oct::buildGalvoXWaveform(testedScan());
@@ -1008,10 +1079,12 @@ int main() {
     testTestedConfiguration();
     testForwardScanMonotonic();
     testFlybackMonotonic();
-    testFlybackSplitCounts();
-    testFlybackHoldWaveform();
-    testFlybackHoldAtThreeHundred();
-    testSmallFlybackHold();
+    testNoLeadInByDefault();
+    testActiveStepMatchesTheActiveRamp();
+    testLeadInGeometryAndActiveScan();
+    testFlybackReturnsToTheLeadInStart();
+    testLeadInValidation();
+    testYHeldThroughLeadIn();
     testNoWrapDiscontinuity();
     testFlybackDoesNotDuplicateMax();
     testGalvoParameterValidation();
@@ -1035,7 +1108,6 @@ int main() {
     testYHeldDuringActiveScans();
     testYStepsDuringFlyback();
     testTwoBScanVolume();
-    testYUnaffectedByXHold();
     testXRepeatsPerBScan();
     testVolumeInterleaving();
     testVolumeOverflowRejected();

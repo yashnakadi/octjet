@@ -161,19 +161,22 @@ void testGeometryMismatches() {
 // --- Runtime-configurable acquisition frame height ----------------------
 //
 // The acquisition frame height is always
-//   physical lines = active A-lines + flyback lines
+//   physical lines = lead-in + active A-lines + flyback lines
 // and OctSession derives it once, through scanCycleSamples(). These check
 // the geometry contract BitFlow must satisfy for each configuration; whether
 // the board can actually be asked for it at runtime is a separate question,
 // open at the time of writing.
 
 // One acquisition FrameDimensions, built the way OctSession builds it.
-oct::FrameDimensions acquisitionDims(std::size_t activeLines, std::size_t flybackLines) {
+oct::FrameDimensions acquisitionDims(std::size_t activeLines, std::size_t flybackLines,
+    std::size_t leadInSamples = 0) {
     oct::GalvoScanParameters scan;
     scan.activeLines = activeLines;
+    scan.leadInSamples = leadInSamples;
     scan.flybackSamples = flybackLines;
-    scan.xMinVolts = -1.5;
-    scan.xMaxVolts = 1.5;
+    // Narrower than the full tested envelope so a lead-in has room below xMin.
+    scan.xMinVolts = -1.3;
+    scan.xMaxVolts = 1.3;
     scan.yAmplitudeVolts = 1.0;
     return oct::FrameDimensions{2048, oct::scanCycleSamples(scan)};
 }
@@ -195,6 +198,20 @@ void testAcquisitionHeightFollowsConfiguration() {
     const oct::FrameDimensions large = acquisitionDims(1024, 150);
     CHECK(large.aLines == 1174);
     oct::validateBitFlowGeometry(large, goodGeometry(1174));
+
+    // The lead-in adds to the DMA frame height as well: this is the height
+    // the runtime ROI asks the board for, and 1214 is more than the deployed
+    // BFML's 1174-line frame.
+    const oct::FrameDimensions withLeadIn = acquisitionDims(1024, 150, 40);
+    CHECK(withLeadIn.aLines == 1214);
+    oct::validateBitFlowGeometry(withLeadIn, goodGeometry(1214));
+    CHECK(oct::makeBitFlowRoiRequest(withLeadIn).vROIsize == 1214);
+    CHECK(oct::bitFlowFrameBytes(withLeadIn) == 2048u * 1214u * 2u);
+
+    // A board that answered with the no-lead-in height is a mismatch, not a
+    // silently accepted clamp.
+    CHECK_THROWS(oct::validateBitFlowGeometry(withLeadIn, goodGeometry(1174)),
+                 "unexpected frame height");
 
     // C. Flyback alone changes the height too.
     CHECK(acquisitionDims(512, 100).aLines == 612);

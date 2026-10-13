@@ -290,7 +290,7 @@ void testCudaIgnoresFlybackTail() {
 
     oct_test::CudaRawTestFrame acquired(acquisitionDims, raw);
     const oct::CudaRawFrameView active =
-        oct::activePrefixView(acquired.view(), processingDims);
+        oct::activeView(acquired.view(), 0, processingDims);
 
     oct::DeviceFrameBuffer output(processingDims);
     oct::CudaMeanSpectrumSubtractor subtractor(processingDims);

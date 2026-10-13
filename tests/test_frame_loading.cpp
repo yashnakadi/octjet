@@ -92,38 +92,61 @@ void testDimensionOverflow() {
 }
 
 
-// The OCT pipeline sees only the leading active rows of a taller acquisition
-// frame. The prefix must share the acquisition pointer with no copy.
-void testActivePrefixView() {
-    // 2048 x 1174 acquired, 2048 x 1024 processed.
-    const oct::FrameDimensions acquisitionDims{2048, 1174};
+// The OCT pipeline sees only the active rows in the middle of a taller
+// physical frame. The view must share the acquisition pointer with no copy.
+void testActiveView() {
+    // 2048 x 1214 acquired (40 lead-in + 1024 active + 150 flyback),
+    // 2048 x 1024 processed.
+    const oct::FrameDimensions acquisitionDims{2048, 1214};
     const oct::FrameDimensions processingDims{2048, 1024};
+    const std::size_t leadIn = 40;
 
-    // A stand-in pointer: activePrefixView must not dereference it.
+    // A stand-in pointer: activeView must not dereference it.
     const std::uint16_t* base = reinterpret_cast<const std::uint16_t*>(0x1000);
     const oct::CudaRawFrameView acquired(base, acquisitionDims);
-    const oct::CudaRawFrameView active = oct::activePrefixView(acquired, processingDims);
+    const oct::CudaRawFrameView active = oct::activeView(acquired, leadIn, processingDims);
 
-    // Same base pointer: no copy, no allocation.
-    CHECK(active.data() == acquired.data());
-    CHECK(active.data() == base);
+    // One pointer offset into the same buffer: no copy, no allocation.
+    CHECK(active.data() == base + leadIn * 2048);
+    CHECK(active.data() == acquired.data() + 40u * 2048u);
+    CHECK(static_cast<std::size_t>(active.data() - acquired.data()) == 81920u);
 
     CHECK(active.dimensions().spectralSamples == 2048);
     CHECK(active.dimensions().aLines == 1024);
     CHECK(active.sampleCount() == 2048u * 1024u);
 
-    // The acquisition frame itself is unchanged and still the taller one.
-    CHECK(acquired.dimensions().aLines == 1174);
-    CHECK(acquired.sampleCount() == 2048u * 1174u);
+    // The lead-in before it and the flyback after it are both outside the view.
+    CHECK(active.data() > acquired.data());
+    CHECK(active.data() + active.sampleCount() < acquired.data() + acquired.sampleCount());
+    CHECK(static_cast<std::size_t>((acquired.data() + acquired.sampleCount()) -
+        (active.data() + active.sampleCount())) == 150u * 2048u);
 
-    // An equal-size prefix is allowed; a larger one is not.
-    const oct::CudaRawFrameView whole = oct::activePrefixView(acquired, acquisitionDims);
+    // The acquisition frame itself is unchanged and still the taller one.
+    CHECK(acquired.dimensions().aLines == 1214);
+    CHECK(acquired.sampleCount() == 2048u * 1214u);
+
+    // Zero offset is the old prefix behavior.
+    const oct::CudaRawFrameView prefix = oct::activeView(acquired, 0, processingDims);
+    CHECK(prefix.data() == acquired.data());
+
+    // The whole frame is allowed; one row more is not, at any offset.
+    const oct::CudaRawFrameView whole = oct::activeView(acquired, 0, acquisitionDims);
     CHECK(whole.sampleCount() == acquired.sampleCount());
-    CHECK_THROWS(oct::activePrefixView(acquired, {2048, 1175}),
+    CHECK_THROWS(oct::activeView(acquired, 0, {2048, 1215}),
+                 "more A-lines than the frame holds");
+    CHECK_THROWS(oct::activeView(acquired, 1, acquisitionDims),
+                 "more A-lines than the frame holds");
+    CHECK_THROWS(oct::activeView(acquired, leadIn, {2048, 1175}),
                  "more A-lines than the frame holds");
 
+    // A start row past the end is rejected, and the bounds check cannot wrap.
+    CHECK_THROWS(oct::activeView(acquired, 1215, {2048, 1}),
+                 "starts past the end of the frame");
+    CHECK_THROWS(oct::activeView(acquired, std::numeric_limits<std::size_t>::max(), {2048, 1}),
+                 "starts past the end of the frame");
+
     // Mismatched spectral samples are rejected.
-    CHECK_THROWS(oct::activePrefixView(acquired, {1024, 1024}),
+    CHECK_THROWS(oct::activeView(acquired, leadIn, {1024, 1024}),
                  "spectral samples do not match");
 }
 
@@ -133,7 +156,7 @@ int main() {
     testValidFrame();
     testInvalidDimensions();
     testDimensionOverflow();
-    testActivePrefixView();
+    testActiveView();
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);
