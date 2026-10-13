@@ -239,9 +239,8 @@ void testFlybackMonotonic() {
 
 // --- Lead-in ------------------------------------------------------------
 
-// testedScan() spans the full tested envelope (-1.5 .. 1.5 V), so any lead-in
-// at all would start below kTestedXMinVolts and be refused. A lead-in needs
-// headroom below xMin, so these cases use a narrower sweep.
+// A lead-in extends X below xMin, so it needs headroom between xMin and
+// kTestedXMinVolts. These cases use a sweep narrow enough to have some.
 constexpr double kLeadInXMin = -1.3;
 constexpr double kLeadInXMax = 1.3;
 constexpr double kLeadInStep = (kLeadInXMax - kLeadInXMin) / 1023.0;
@@ -422,11 +421,12 @@ void testLeadInValidation() {
     oct::validateGalvoXCommandVolts(oct::galvoXLeadInStartVolts(scan));
     CHECK(oct::scanCycleSamples(scan) == headroom + 1174);
 
-    // The full-envelope tested scan has no headroom at all: its xMin already
-    // sits on kTestedXMinVolts, so even one lead-in sample is refused.
+    // A scan that already spans the whole envelope has no headroom at all,
+    // so even one lead-in sample is refused.
     scan = testedScan();
+    scan.xMinVolts = oct::kTestedXMinVolts;
+    scan.xMaxVolts = oct::kTestedXMaxVolts;
     scan.leadInSamples = 1;
-    CHECK(scan.xMinVolts == oct::kTestedXMinVolts);
     CHECK_THROWS(oct::scanCycleSamples(scan), "outside the tested galvo X range");
 
     // A narrower sweep has a smaller step, so the same lead-in reaches less
@@ -497,15 +497,15 @@ void testGalvoParameterValidation() {
     CHECK_THROWS(oct::scanCycleSamples(scan), "less than X maximum");
 
     // Outside the tested envelope.
-    scan = testedScan(); scan.xMinVolts = -1.6;
+    scan = testedScan(); scan.xMinVolts = -2.1;
     CHECK_THROWS(oct::scanCycleSamples(scan), "X minimum is outside the tested range");
-    scan = testedScan(); scan.xMaxVolts = 1.6;
+    scan = testedScan(); scan.xMaxVolts = 2.1;
     CHECK_THROWS(oct::scanCycleSamples(scan), "X maximum is outside the tested range");
 
     // Y amplitude bounds.
     scan = testedScan(); scan.yAmplitudeVolts = -0.1;
     CHECK_THROWS(oct::scanCycleSamples(scan), "must not be negative");
-    scan = testedScan(); scan.yAmplitudeVolts = 1.1;
+    scan = testedScan(); scan.yAmplitudeVolts = 2.1;
     CHECK_THROWS(oct::scanCycleSamples(scan), "Y amplitude is outside the tested range");
 
     // Non-finite voltages.
@@ -645,17 +645,23 @@ void testDirectCommandEnvelope() {
     oct::validateGalvoXCommandVolts(0.0);
     oct::validateGalvoXCommandVolts(-1.5);
     oct::validateGalvoXCommandVolts(1.5);
-    CHECK_THROWS(oct::validateGalvoXCommandVolts(-1.6), "X command voltage is outside the tested range");
-    CHECK_THROWS(oct::validateGalvoXCommandVolts(1.6), "X command voltage is outside the tested range");
+    oct::validateGalvoXCommandVolts(oct::kTestedXMinVolts);
+    oct::validateGalvoXCommandVolts(oct::kTestedXMaxVolts);
+    CHECK_THROWS(oct::validateGalvoXCommandVolts(-2.1), "X command voltage is outside the tested range");
+    CHECK_THROWS(oct::validateGalvoXCommandVolts(2.1), "X command voltage is outside the tested range");
     CHECK_THROWS(oct::validateGalvoXCommandVolts(std::numeric_limits<double>::quiet_NaN()),
         "X command voltage must be finite");
 
     // Y is parked at 0 V, and its envelope is symmetric about that.
+    // The Y envelope is +/-2 V, the same as X.
+    CHECK(oct::kTestedYAmplitudeMaxVolts == 2.0);
     oct::validateGalvoYCommandVolts(0.0);
     oct::validateGalvoYCommandVolts(1.0);
     oct::validateGalvoYCommandVolts(-1.0);
-    CHECK_THROWS(oct::validateGalvoYCommandVolts(1.1), "Y command voltage is outside the tested range");
-    CHECK_THROWS(oct::validateGalvoYCommandVolts(-1.1), "Y command voltage is outside the tested range");
+    oct::validateGalvoYCommandVolts(2.0);
+    oct::validateGalvoYCommandVolts(-2.0);
+    CHECK_THROWS(oct::validateGalvoYCommandVolts(2.1), "Y command voltage is outside the tested range");
+    CHECK_THROWS(oct::validateGalvoYCommandVolts(-2.1), "Y command voltage is outside the tested range");
     CHECK_THROWS(oct::validateGalvoYCommandVolts(std::numeric_limits<double>::infinity()),
         "Y command voltage must be finite");
 }
@@ -1066,6 +1072,302 @@ void testVolumeOverflowRejected() {
     CHECK_THROWS(oct::buildGalvoXWaveform(scan), "volume sample count overflows");
 }
 
+
+// --- X and Y offsets ----------------------------------------------------
+
+// leadInScan() sweeps -1.3 .. 1.3 V with a 40-sample lead-in, so there is
+// headroom on both sides for an offset to move into.
+oct::GalvoScanParameters offsetScan(double xOffsetVolts, double yOffsetVolts) {
+    oct::GalvoScanParameters scan = leadInScan(40);
+    scan.xOffsetVolts = xOffsetVolts;
+    scan.yOffsetVolts = yOffsetVolts;
+    return scan;
+}
+
+// Elementwise, because an offset must translate the trajectory exactly
+// rather than approximately.
+bool isTranslationOf(const std::vector<double>& shifted, const std::vector<double>& base,
+    double offset) {
+    if (shifted.size() != base.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < base.size(); i++) {
+        if (shifted[i] != base[i] + offset) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// A. Zero is the default and reproduces the pre-offset waveform.
+void testOffsetsDefaultToZero() {
+    const oct::GalvoScanParameters fresh;
+    CHECK(fresh.xOffsetVolts == 0.0);
+    CHECK(fresh.yOffsetVolts == 0.0);
+    CHECK(testedScan().xOffsetVolts == 0.0);
+    CHECK(testedScan().yOffsetVolts == 0.0);
+
+    // The tested scan's exact endpoints are unchanged, and a single Y step
+    // still commands 0 V.
+    const std::vector<double> x = oct::buildGalvoXWaveform(testedScan());
+    CHECK(x[0] == -1.5);
+    CHECK(x[1023] == 1.5);
+    CHECK(x[1173] == -1.5);
+
+    const std::vector<double> y = oct::buildGalvoYWaveform(testedScan());
+    bool allZero = true;
+    for (std::size_t i = 0; i < y.size(); i++) {
+        if (y[i] != 0.0) { allZero = false; }
+    }
+    CHECK(allZero);
+    CHECK(oct::galvoYPosition(testedScan(), 0) == 0.0);
+
+    // Writing the zero out explicitly changes nothing either.
+    CHECK(isTranslationOf(oct::buildGalvoXWaveform(offsetScan(0.0, 0.0)),
+                          oct::buildGalvoXWaveform(leadInScan(40)), 0.0));
+}
+
+// B and C. A positive and a negative X offset translate the lead-in, the
+// active sweep, and the flyback alike.
+void testXOffsetTranslatesEveryCommand() {
+    const std::vector<double> base = oct::buildGalvoXWaveform(offsetScan(0.0, 0.0));
+    const double offsets[] = {0.25, -0.25, 0.5};
+
+    for (const double offset : offsets) {
+        const oct::GalvoScanParameters scan = offsetScan(offset, 0.0);
+        const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+        CHECK(isTranslationOf(x, base, offset));
+
+        // The span is what must not change.
+        double baseMin = base[0], baseMax = base[0], shiftedMin = x[0], shiftedMax = x[0];
+        for (std::size_t i = 0; i < x.size(); i++) {
+            if (base[i] < baseMin) { baseMin = base[i]; }
+            if (base[i] > baseMax) { baseMax = base[i]; }
+            if (x[i] < shiftedMin) { shiftedMin = x[i]; }
+            if (x[i] > shiftedMax) { shiftedMax = x[i]; }
+        }
+        CHECK(std::fabs((shiftedMax - shiftedMin) - (baseMax - baseMin)) < 1e-12);
+
+        // The ramp slope is a difference of commands, so it is untouched.
+        CHECK(oct::galvoXStepVolts(scan) == oct::galvoXStepVolts(offsetScan(0.0, 0.0)));
+
+        // Each of the three parts, named rather than left to the loop above.
+        const std::size_t activeStart = 40;
+        CHECK(x[0] == oct::galvoXLeadInStartVolts(scan));                   // lead-in start
+        CHECK(oct::galvoXLeadInStartVolts(scan) ==
+              oct::galvoXLeadInStartVolts(offsetScan(0.0, 0.0)) + offset);
+        CHECK(x[activeStart] == kLeadInXMin + offset);                      // active start
+        CHECK(x[activeStart + 1023] == kLeadInXMax + offset);               // active end
+        CHECK(x[x.size() - 1] == oct::galvoXLeadInStartVolts(scan));        // flyback home
+    }
+}
+
+// A Y offset is X's business and vice versa.
+void testOffsetsAreIndependentPerAxis() {
+    const std::vector<double> xWithoutYOffset = oct::buildGalvoXWaveform(offsetScan(0.0, 0.0));
+    const std::vector<double> xWithYOffset = oct::buildGalvoXWaveform(offsetScan(0.0, 0.4));
+    CHECK(isTranslationOf(xWithYOffset, xWithoutYOffset, 0.0));
+
+    oct::GalvoScanParameters volume = volumeScan(5);
+    volume.xOffsetVolts = 0.3;
+    CHECK(oct::galvoYPosition(volume, 0) == oct::galvoYPosition(volumeScan(5), 0));
+    CHECK(oct::galvoYPosition(volume, 4) == oct::galvoYPosition(volumeScan(5), 4));
+}
+
+// D. Positive and negative Y offsets recentre the volume.
+void testYOffsetTranslatesEveryPosition() {
+    oct::GalvoScanParameters scan = volumeScan(5);       // amplitude 1.0
+    scan.yOffsetVolts = 0.25;
+    CHECK(oct::galvoYPosition(scan, 0) == -0.75);
+    CHECK(oct::galvoYPosition(scan, 2) == 0.25);         // the centre is the offset
+    CHECK(oct::galvoYPosition(scan, 4) == 1.25);
+
+    scan.yOffsetVolts = -0.25;
+    CHECK(oct::galvoYPosition(scan, 0) == -1.25);
+    CHECK(oct::galvoYPosition(scan, 2) == -0.25);
+    CHECK(oct::galvoYPosition(scan, 4) == 0.75);
+
+    // Every commanded sample carries the offset, held through the lead-in and
+    // the active sweep exactly as before.
+    scan.yOffsetVolts = 0.25;
+    scan.leadInSamples = 10;
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+    const std::size_t cycle = 10 + 1174;
+    CHECK(y.size() == 5 * cycle);
+
+    bool heldAtTheOffsetPlane = true;
+    for (std::size_t i = 0; i < 10 + 1024; i++) {
+        if (y[i] != oct::galvoYPosition(scan, 0)) { heldAtTheOffsetPlane = false; }
+    }
+    CHECK(heldAtTheOffsetPlane);
+    CHECK(y[0] == -0.75);
+
+    // The last flyback returns to the first plane, offset included.
+    CHECK(y[y.size() - 1] == oct::galvoYPosition(scan, 0));
+
+    // Against the same volume with no offset, position for position.
+    oct::GalvoScanParameters centred = scan;
+    centred.yOffsetVolts = 0.0;
+    CHECK(isTranslationOf(y, oct::buildGalvoYWaveform(centred), 0.25));
+}
+
+// E. One Y step commands the offset rather than always 0 V.
+void testSingleYStepCommandsTheOffset() {
+    oct::GalvoScanParameters scan = testedScan();
+    CHECK(scan.yStepsPerVolume == 1);
+    CHECK(scan.yAmplitudeVolts == 1.0);
+
+    scan.yOffsetVolts = 0.4;
+    CHECK(oct::galvoYPosition(scan, 0) == 0.4);
+
+    const std::vector<double> y = oct::buildGalvoYWaveform(scan);
+    CHECK(y.size() == 1174);
+    bool allAtTheOffset = true;
+    for (std::size_t i = 0; i < y.size(); i++) {
+        if (y[i] != 0.4) { allAtTheOffset = false; }
+    }
+    CHECK(allAtTheOffset);
+
+    // The amplitude is still not commanded at a single step.
+    scan.yAmplitudeVolts = 0.5;
+    CHECK(oct::galvoYPosition(scan, 0) == 0.4);
+}
+
+// F. The commanded voltage is what the envelope is checked against.
+void testXOffsetEnvelope() {
+    oct::GalvoScanParameters scan = testedScan();        // -1.5 .. 1.5 V
+    scan.xOffsetVolts = 0.5;                             // -1.0 .. 2.0 V, on the boundary
+    oct::validateGalvoScanParameters(scan);
+    CHECK(oct::buildGalvoXWaveform(scan)[1023] == 2.0);
+
+    scan.xOffsetVolts = 0.6;                             // 2.1 V
+    CHECK_THROWS(oct::scanCycleSamples(scan), "X maximum is outside the tested range");
+    CHECK_THROWS(oct::buildGalvoXWaveform(scan), "X maximum is outside the tested range");
+
+    scan.xOffsetVolts = -0.6;                            // -2.1 V
+    CHECK_THROWS(oct::scanCycleSamples(scan), "X minimum is outside the tested range");
+
+    // The lead-in start is the lowest command of the cycle, so an offset is
+    // refused as soon as it drives that out, while the sweep itself still fits.
+    oct::GalvoScanParameters lead = leadInScan(40);
+    const double headroom = oct::kTestedXMinVolts - oct::galvoXLeadInStartVolts(lead);
+
+    lead.xOffsetVolts = headroom - 0.01;
+    CHECK(lead.xMinVolts + lead.xOffsetVolts > oct::kTestedXMinVolts);
+    CHECK_THROWS(oct::scanCycleSamples(lead), "outside the tested galvo X range");
+
+    lead.xOffsetVolts = headroom + 0.01;
+    oct::validateGalvoScanParameters(lead);
+    oct::validateGalvoXCommandVolts(oct::galvoXLeadInStartVolts(lead));
+}
+
+// G. The Y amplitude and the Y offset are bounded together.
+void testYOffsetEnvelope() {
+    // Exactly the tested maximum at zero offset is accepted.
+    oct::GalvoScanParameters scan = volumeScan(5);
+    scan.yAmplitudeVolts = 2.0;
+    oct::validateGalvoScanParameters(scan);
+    CHECK(oct::galvoYPosition(scan, 0) == -2.0);
+    CHECK(oct::galvoYPosition(scan, 4) == 2.0);
+    oct::validateGalvoYCommandVolts(oct::galvoYPosition(scan, 0));
+    oct::validateGalvoYCommandVolts(oct::galvoYPosition(scan, 4));
+
+    // More than the tested maximum is refused, offset or no offset.
+    scan.yAmplitudeVolts = 2.1;
+    CHECK_THROWS(oct::scanCycleSamples(scan), "Y amplitude is outside the tested range");
+    scan.yOffsetVolts = -0.1;                            // would recentre it, still refused
+    CHECK_THROWS(oct::scanCycleSamples(scan), "Y amplitude is outside the tested range");
+
+    // A legal amplitude and a legal offset can leave the envelope together.
+    scan = volumeScan(5);
+    scan.yAmplitudeVolts = 2.0;
+    scan.yOffsetVolts = 0.1;                             // 2.1 V at the top
+    CHECK_THROWS(oct::scanCycleSamples(scan), "Y range is outside the tested range");
+    scan.yOffsetVolts = -0.1;                            // -2.1 V at the bottom
+    CHECK_THROWS(oct::scanCycleSamples(scan), "Y range is outside the tested range");
+
+    scan = volumeScan(5);
+    scan.yAmplitudeVolts = 1.0;
+    scan.yOffsetVolts = 1.5;                             // 2.5 V at the top
+    CHECK_THROWS(oct::scanCycleSamples(scan), "Y range is outside the tested range");
+
+    // The boundary combination is accepted.
+    scan.yOffsetVolts = 1.0;                             // 0 .. 2.0 V
+    oct::validateGalvoScanParameters(scan);
+    CHECK(oct::galvoYPosition(scan, 0) == 0.0);
+    CHECK(oct::galvoYPosition(scan, 4) == 2.0);
+
+    // The span is checked even at a single Y step, where only the offset is
+    // commanded: raising the step count must never turn an accepted
+    // configuration into one that leaves the envelope.
+    oct::GalvoScanParameters single = testedScan();
+    CHECK(single.yStepsPerVolume == 1);
+    single.yAmplitudeVolts = 2.0;
+    single.yOffsetVolts = 0.1;
+    CHECK_THROWS(oct::scanCycleSamples(single), "Y range is outside the tested range");
+}
+
+// H. Non-finite offsets never reach a waveform.
+void testNonFiniteOffsetsRejected() {
+    const double bad[] = {std::numeric_limits<double>::quiet_NaN(),
+                          std::numeric_limits<double>::infinity(),
+                          -std::numeric_limits<double>::infinity()};
+
+    for (const double value : bad) {
+        oct::GalvoScanParameters scan = testedScan();
+        scan.xOffsetVolts = value;
+        CHECK_THROWS(oct::scanCycleSamples(scan), "voltage offsets must be finite");
+        CHECK_THROWS(oct::buildGalvoXWaveform(scan), "voltage offsets must be finite");
+        CHECK_THROWS(oct::buildGalvoYWaveform(scan), "voltage offsets must be finite");
+
+        scan = testedScan();
+        scan.yOffsetVolts = value;
+        CHECK_THROWS(oct::scanCycleSamples(scan), "voltage offsets must be finite");
+        CHECK_THROWS(oct::galvoYPosition(scan, 0), "voltage offsets must be finite");
+        CHECK_THROWS(oct::buildGalvoYWaveform(scan), "voltage offsets must be finite");
+    }
+}
+
+// Offsets are voltages only: they change no count, index, or length.
+void testOffsetsDoNotChangeGeometryOrParking() {
+    const oct::GalvoScanParameters base = leadInScan(40);
+    const oct::GalvoScanParameters offset = offsetScan(0.3, -0.2);
+
+    CHECK(oct::scanCycleSamples(offset) == oct::scanCycleSamples(base));
+    CHECK(oct::activeStartRow(offset) == oct::activeStartRow(base));
+    CHECK(oct::volumeSampleCount(offset) == oct::volumeSampleCount(base));
+    CHECK(oct::totalBScansPerVolume(offset) == oct::totalBScansPerVolume(base));
+
+    // Parking is still 0 V on both axes, whatever the scan is offset to.
+    CHECK(oct::kParkedGalvoVolts == 0.0);
+    oct::validateGalvoXCommandVolts(oct::kParkedGalvoVolts);
+    oct::validateGalvoYCommandVolts(oct::kParkedGalvoVolts);
+}
+
+// The worked examples from the task, kept literal.
+void testOffsetAcceptanceCases() {
+    oct::GalvoScanParameters scan = testedScan();        // -1.5 .. 1.5 V
+    scan.xOffsetVolts = 0.25;
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+    CHECK(x[0] == -1.25);
+    CHECK(x[1023] == 1.75);
+
+    oct::GalvoScanParameters volume = volumeScan(5);
+    volume.yAmplitudeVolts = 1.5;
+    volume.yOffsetVolts = 0.25;
+    oct::validateGalvoScanParameters(volume);
+    CHECK(oct::galvoYPosition(volume, 0) == -1.25);
+    CHECK(oct::galvoYPosition(volume, 4) == 1.75);
+
+    volume = volumeScan(5);
+    volume.yAmplitudeVolts = 2.0;
+    volume.yOffsetVolts = 0.0;
+    oct::validateGalvoScanParameters(volume);
+
+    volume.yOffsetVolts = 0.1;                           // upper command 2.1 V
+    CHECK_THROWS(oct::validateGalvoScanParameters(volume), "outside the tested range");
+}
+
 } // namespace
 
 int main() {
@@ -1111,6 +1413,17 @@ int main() {
     testXRepeatsPerBScan();
     testVolumeInterleaving();
     testVolumeOverflowRejected();
+
+    testOffsetsDefaultToZero();
+    testXOffsetTranslatesEveryCommand();
+    testOffsetsAreIndependentPerAxis();
+    testYOffsetTranslatesEveryPosition();
+    testSingleYStepCommandsTheOffset();
+    testXOffsetEnvelope();
+    testYOffsetEnvelope();
+    testNonFiniteOffsetsRejected();
+    testOffsetsDoNotChangeGeometryOrParking();
+    testOffsetAcceptanceCases();
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);

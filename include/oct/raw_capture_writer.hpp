@@ -38,6 +38,8 @@ struct RawCaptureMetadata {
     double xMinVolts = 0.0;
     double xMaxVolts = 0.0;
     double yAmplitudeVolts = 0.0;
+    double xOffsetVolts = 0.0;
+    double yOffsetVolts = 0.0;
 
     double dispersionC2 = 0.0;
     double dispersionC3 = 0.0;

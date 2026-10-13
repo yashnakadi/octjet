@@ -216,6 +216,16 @@ void OctSession::run() {
         std::to_string(config_.flybackSamples) + " flyback), " +
         std::to_string(volumeSampleCount_) + " per volume");
 
+    log(OctLogLevel::Info, "galvo X: " +
+        toString(config_.xMinVolts + config_.xOffsetVolts) + " .. " +
+        toString(config_.xMaxVolts + config_.xOffsetVolts) + " V active, from " +
+        toString(galvoXLeadInStartVolts(scan)) + " V at the lead-in start (offset " +
+        toString(config_.xOffsetVolts) + " V)");
+    log(OctLogLevel::Info, "galvo Y: " +
+        toString(galvoYPosition(scan, 0)) + " .. " +
+        toString(galvoYPosition(scan, config_.yStepsPerVolume - 1)) + " V (offset " +
+        toString(config_.yOffsetVolts) + " V)");
+
     // The engine does not program the camera: this rate is what the operator
     // says the camera was set to with SimpleCom (w tper / w tint). If the two
     // disagree, every rate derived below is wrong by the same factor.
@@ -577,6 +587,8 @@ void OctSession::run() {
         metadata.xMinVolts = config_.xMinVolts;
         metadata.xMaxVolts = config_.xMaxVolts;
         metadata.yAmplitudeVolts = config_.yAmplitudeVolts;
+        metadata.xOffsetVolts = config_.xOffsetVolts;
+        metadata.yOffsetVolts = config_.yOffsetVolts;
         metadata.dispersionC2 = config_.c2;
         metadata.dispersionC3 = config_.c3;
         metadata.calibrationPath = config_.calibrationPath;

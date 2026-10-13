@@ -175,6 +175,8 @@ std::string buildCaptureMetadataJson(const RawCaptureMetadata& metadata) {
     json += "  \"x_min_volts\": " + jsonNumber(metadata.xMinVolts) + ",\n";
     json += "  \"x_max_volts\": " + jsonNumber(metadata.xMaxVolts) + ",\n";
     json += "  \"y_amplitude_volts\": " + jsonNumber(metadata.yAmplitudeVolts) + ",\n";
+    json += "  \"x_offset_volts\": " + jsonNumber(metadata.xOffsetVolts) + ",\n";
+    json += "  \"y_offset_volts\": " + jsonNumber(metadata.yOffsetVolts) + ",\n";
 
     json += "  \"dispersion_c2\": " + jsonNumber(metadata.dispersionC2) + ",\n";
     json += "  \"dispersion_c3\": " + jsonNumber(metadata.dispersionC3) + ",\n";

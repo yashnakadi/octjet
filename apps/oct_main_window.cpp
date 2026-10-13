@@ -102,6 +102,8 @@ void OctMainWindow::buildUi() {
     xMinEdit_ = new QLineEdit(QStringLiteral("-1.5"), configBox);
     xMaxEdit_ = new QLineEdit(QStringLiteral("1.5"), configBox);
     yAmplitudeEdit_ = new QLineEdit(QStringLiteral("1.0"), configBox);
+    xOffsetEdit_ = new QLineEdit(QStringLiteral("0.0"), configBox);
+    yOffsetEdit_ = new QLineEdit(QStringLiteral("0.0"), configBox);
     yStepsPerVolumeEdit_ = new QLineEdit(QStringLiteral("1"), configBox);
     bScansPerYStepEdit_ = new QLineEdit(QStringLiteral("1"), configBox);
     leadInSamplesEdit_ = new QLineEdit(QStringLiteral("0"), configBox);
@@ -119,7 +121,17 @@ void OctMainWindow::buildUi() {
     configLayout->addRow(QStringLiteral("C3:"), c3Edit_);
     configLayout->addRow(QStringLiteral("X min (V):"), xMinEdit_);
     configLayout->addRow(QStringLiteral("X max (V):"), xMaxEdit_);
+    xOffsetEdit_->setToolTip(QStringLiteral(
+        "Added to every commanded X voltage, including the lead-in and the flyback. "
+        "It translates the scan centre and leaves its span unchanged, so the active "
+        "sweep runs from X min + offset to X max + offset. The galvos still park at 0 V."));
+    configLayout->addRow(QStringLiteral("X offset (V):"), xOffsetEdit_);
     configLayout->addRow(QStringLiteral("Y amplitude (V):"), yAmplitudeEdit_);
+    yOffsetEdit_->setToolTip(QStringLiteral(
+        "Added to every commanded Y voltage. It translates the scan centre and leaves "
+        "its span unchanged, so a volume covers offset +/- Y amplitude and a single Y "
+        "step sits at the offset. The galvos still park at 0 V."));
+    configLayout->addRow(QStringLiteral("Y offset (V):"), yOffsetEdit_);
     configLayout->addRow(QStringLiteral("Y steps per volume:"), yStepsPerVolumeEdit_);
     bScansPerYStepEdit_->setToolTip(QStringLiteral(
         "Repeated B-scans at each Y position. Only meaningful with more than one Y step."));
@@ -283,6 +295,8 @@ bool OctMainWindow::readConfig(oct::OctSessionConfig& config, QString& error) co
         {xMinEdit_, "X min", &config.xMinVolts},
         {xMaxEdit_, "X max", &config.xMaxVolts},
         {yAmplitudeEdit_, "Y amplitude", &config.yAmplitudeVolts},
+        {xOffsetEdit_, "X offset", &config.xOffsetVolts},
+        {yOffsetEdit_, "Y offset", &config.yOffsetVolts},
     };
 
     for (const DoubleField& field : doubleFields) {
@@ -329,6 +343,8 @@ void OctMainWindow::setConfigEnabled(bool enabled) {
     xMinEdit_->setEnabled(enabled);
     xMaxEdit_->setEnabled(enabled);
     yAmplitudeEdit_->setEnabled(enabled);
+    xOffsetEdit_->setEnabled(enabled);
+    yOffsetEdit_->setEnabled(enabled);
     yStepsPerVolumeEdit_->setEnabled(enabled);
     leadInSamplesEdit_->setEnabled(enabled);
     flybackSamplesEdit_->setEnabled(enabled);

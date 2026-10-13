@@ -8,8 +8,8 @@
 
 namespace oct {
 
-// The live preview target. 60 Hz is a display rate, not an acquisition rate.
-constexpr double kDefaultPreviewRateHz = 60.0;
+// The live preview target. 30 Hz is a display rate, not an acquisition rate.
+constexpr double kDefaultPreviewRateHz = 30.0;
 
 void validatePreviewRateHz(double previewRateHz);
 void validateBScanRateHz(double bScanRateHz);

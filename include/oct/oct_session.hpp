@@ -37,6 +37,12 @@ struct OctSessionConfig {
     double xMinVolts = -1.5;
     double xMaxVolts = 1.5;
     double yAmplitudeVolts = 1.0;
+
+    // Translate the scan without changing its span. 0 V is not assumed to be
+    // the optical centre. Parking still goes to 0 V on both axes.
+    double xOffsetVolts = 0.0;
+    double yOffsetVolts = 0.0;
+
     std::size_t flybackSamples = 150;
 
     // Unique Y positions in one volume. 1 is the non-volumetric case.

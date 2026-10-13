@@ -67,6 +67,8 @@ private:
     QLineEdit* xMinEdit_ = nullptr;
     QLineEdit* xMaxEdit_ = nullptr;
     QLineEdit* yAmplitudeEdit_ = nullptr;
+    QLineEdit* xOffsetEdit_ = nullptr;
+    QLineEdit* yOffsetEdit_ = nullptr;
     QLineEdit* yStepsPerVolumeEdit_ = nullptr;
     QLineEdit* bScansPerYStepEdit_ = nullptr;
     QLineEdit* flybackSamplesEdit_ = nullptr;

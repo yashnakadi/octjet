@@ -60,6 +60,8 @@ GalvoScanParameters galvoScanFor(const OctSessionConfig& config) {
     scan.xMinVolts = config.xMinVolts;
     scan.xMaxVolts = config.xMaxVolts;
     scan.yAmplitudeVolts = config.yAmplitudeVolts;
+    scan.xOffsetVolts = config.xOffsetVolts;
+    scan.yOffsetVolts = config.yOffsetVolts;
     scan.yStepsPerVolume = config.yStepsPerVolume;
     scan.bScansPerYStep = config.bScansPerYStep;
     return scan;

@@ -113,16 +113,38 @@ void testDispersionMustBeFinite() {
 // actually delegates to them.
 void testGalvoEnvelopeEnforced() {
     oct::OctSessionConfig config = testedConfig();
-    config.xMinVolts = -1.6;
+    config.xMinVolts = -2.1;
     CHECK_THROWS(oct::validateOctSessionConfig(config), "X minimum is outside the tested range");
 
     config = testedConfig();
-    config.xMaxVolts = 1.6;
+    config.xMaxVolts = 2.1;
     CHECK_THROWS(oct::validateOctSessionConfig(config), "X maximum is outside the tested range");
 
     config = testedConfig();
-    config.yAmplitudeVolts = 1.1;
+    config.yAmplitudeVolts = 2.1;
     CHECK_THROWS(oct::validateOctSessionConfig(config), "Y amplitude is outside the tested range");
+
+    // The offsets are part of the command, so the session enforces them too.
+    config = testedConfig();
+    config.xOffsetVolts = 0.6;                   // 1.5 + 0.6 = 2.1 V
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "X maximum is outside the tested range");
+
+    config = testedConfig();
+    config.xOffsetVolts = -0.6;                  // -1.5 - 0.6 = -2.1 V
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "X minimum is outside the tested range");
+
+    config = testedConfig();
+    config.yAmplitudeVolts = 2.0;
+    config.yOffsetVolts = 0.1;                   // 2.1 V at the top
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "Y range is outside the tested range");
+
+    config = testedConfig();
+    config.xOffsetVolts = std::numeric_limits<double>::quiet_NaN();
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "voltage offsets must be finite");
+
+    config = testedConfig();
+    config.yOffsetVolts = std::numeric_limits<double>::infinity();
+    CHECK_THROWS(oct::validateOctSessionConfig(config), "voltage offsets must be finite");
 
     config = testedConfig();
     config.xMinVolts = 1.5;
@@ -339,8 +361,21 @@ void testLeadInConfiguration() {
     // A lead-in that would drive X below the tested envelope is refused by the
     // session, not just by the waveform builder.
     oct::OctSessionConfig tooFar = testedConfig();
-    tooFar.leadInSamples = 1;                       // xMin is already -1.5 V
+    tooFar.xMinVolts = oct::kTestedXMinVolts;       // no headroom left below xMin
+    tooFar.xMaxVolts = oct::kTestedXMaxVolts;
+    tooFar.leadInSamples = 1;
     CHECK_THROWS(oct::validateOctSessionConfig(tooFar), "outside the tested galvo X range");
+
+    // The X offset moves the lead-in start with the rest of the cycle, so an
+    // otherwise valid lead-in can be pushed out of the envelope by it.
+    oct::OctSessionConfig offsetTooFar = testedConfig();
+    offsetTooFar.leadInSamples = 40;
+    offsetTooFar.xMinVolts = -1.3;
+    offsetTooFar.xMaxVolts = 1.3;
+    oct::validateOctSessionConfig(offsetTooFar);
+    offsetTooFar.xOffsetVolts =
+        oct::kTestedXMinVolts - oct::galvoXLeadInStartVolts(oct::galvoScanFor(offsetTooFar)) - 0.01;
+    CHECK_THROWS(oct::validateOctSessionConfig(offsetTooFar), "outside the tested galvo X range");
 
     oct::OctSessionConfig overflow = testedConfig();
     overflow.leadInSamples = std::numeric_limits<std::size_t>::max() - 1000;
@@ -349,6 +384,54 @@ void testLeadInConfiguration() {
 
 // C and D. The processing view and the raw capture copy both start at the
 // lead-in offset and cover exactly the active rows.
+// The offsets travel from the session configuration into the scan the
+// hardware is handed, and nowhere else.
+void testScanOffsetConfiguration() {
+    const oct::OctSessionConfig defaults;
+    CHECK(defaults.xOffsetVolts == 0.0);
+    CHECK(defaults.yOffsetVolts == 0.0);
+
+    oct::OctSessionConfig config = testedConfig();     // -1.5 .. 1.5 V, 1 Y step
+    config.xOffsetVolts = 0.25;
+    config.yOffsetVolts = -0.4;
+    config.yAmplitudeVolts = 1.5;
+    oct::validateOctSessionConfig(config);
+
+    const oct::GalvoScanParameters scan = oct::galvoScanFor(config);
+    CHECK(scan.xOffsetVolts == 0.25);
+    CHECK(scan.yOffsetVolts == -0.4);
+
+    // The commanded X endpoints move with the offset; the span does not.
+    const std::vector<double> x = oct::buildGalvoXWaveform(scan);
+    CHECK(x[0] == -1.25);
+    CHECK(x[1023] == 1.75);
+    CHECK(nearlyEqual((x[1023] - x[0]), config.xMaxVolts - config.xMinVolts));
+
+    // One Y step sits at the offset rather than at 0 V.
+    CHECK(oct::galvoYPosition(scan, 0) == -0.4);
+
+    // Geometry is untouched by either offset.
+    CHECK(oct::scanCycleSamples(scan) == 1174);
+    CHECK(oct::volumeSampleCount(scan) == 1174);
+
+    // A volume is centred on the Y offset.
+    oct::OctSessionConfig volume = testedConfig();
+    volume.yStepsPerVolume = 5;
+    volume.yAmplitudeVolts = 1.5;
+    volume.yOffsetVolts = 0.25;
+    oct::validateOctSessionConfig(volume);
+    const oct::GalvoScanParameters volumeScan = oct::galvoScanFor(volume);
+    CHECK(oct::galvoYPosition(volumeScan, 0) == -1.25);
+    CHECK(oct::galvoYPosition(volumeScan, 4) == 1.75);
+
+    // The widened Y envelope: 2.0 V of amplitude is accepted at zero offset.
+    oct::OctSessionConfig wide = testedConfig();
+    wide.yStepsPerVolume = 5;
+    wide.yAmplitudeVolts = 2.0;
+    oct::validateOctSessionConfig(wide);
+    CHECK(oct::galvoYPosition(oct::galvoScanFor(wide), 4) == 2.0);
+}
+
 void testActiveViewAndCaptureOffset() {
     const std::size_t spectralSamples = 8;      // small enough to check by hand
     const std::size_t leadIn = 3;
@@ -662,6 +745,7 @@ int main() {
     testVolumeConfiguration();
     testCaptureConfiguration();
     testLeadInConfiguration();
+    testScanOffsetConfiguration();
     testActiveViewAndCaptureOffset();
     testPendingDispersionRequest();
     testInitialDispersionComesFromConfig();

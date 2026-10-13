@@ -25,19 +25,34 @@ void validateGalvoScanParameters(const GalvoScanParameters& parameters) {
         throw ProcessingError("galvo scan voltages must be finite");
     }
 
+    if (!std::isfinite(parameters.xOffsetVolts) || !std::isfinite(parameters.yOffsetVolts)) {
+        throw ProcessingError("galvo scan voltage offsets must be finite");
+    }
+
     if (!(parameters.xMinVolts < parameters.xMaxVolts)) {
         throw ProcessingError("galvo X minimum must be less than X maximum: xMin=" +
             std::to_string(parameters.xMinVolts) + ", xMax=" + std::to_string(parameters.xMaxVolts));
     }
 
-    // Restricted to the currently tested envelope, not the MCC's +/-10 V
-    // capability. Smaller scans are fine; larger ones are refused.
-    if (parameters.xMinVolts < kTestedXMinVolts) {
-        throw ProcessingError("galvo X minimum is outside the tested range");
+    const double xActiveStartVolts = parameters.xMinVolts + parameters.xOffsetVolts;
+    const double xActiveEndVolts = parameters.xMaxVolts + parameters.xOffsetVolts;
+
+    if (!std::isfinite(xActiveStartVolts) || !std::isfinite(xActiveEndVolts)) {
+        throw ProcessingError("the offset galvo X scan endpoints are not finite");
     }
 
-    if (parameters.xMaxVolts > kTestedXMaxVolts) {
-        throw ProcessingError("galvo X maximum is outside the tested range");
+    if (xActiveStartVolts < kTestedXMinVolts) {
+        throw ProcessingError("galvo X minimum is outside the tested range: xMin=" +
+            std::to_string(parameters.xMinVolts) + " V + xOffset=" +
+            std::to_string(parameters.xOffsetVolts) + " V = " +
+            std::to_string(xActiveStartVolts) + " V");
+    }
+
+    if (xActiveEndVolts > kTestedXMaxVolts) {
+        throw ProcessingError("galvo X maximum is outside the tested range: xMax=" +
+            std::to_string(parameters.xMaxVolts) + " V + xOffset=" +
+            std::to_string(parameters.xOffsetVolts) + " V = " +
+            std::to_string(xActiveEndVolts) + " V");
     }
 
     if (parameters.yAmplitudeVolts < 0.0) {
@@ -46,6 +61,20 @@ void validateGalvoScanParameters(const GalvoScanParameters& parameters) {
     }
     if (parameters.yAmplitudeVolts > kTestedYAmplitudeMaxVolts) {
         throw ProcessingError("galvo Y amplitude is outside the tested range");
+    }
+
+    const double yMinVolts = parameters.yOffsetVolts - parameters.yAmplitudeVolts;
+    const double yMaxVolts = parameters.yOffsetVolts + parameters.yAmplitudeVolts;
+
+    if (!std::isfinite(yMinVolts) || !std::isfinite(yMaxVolts)) {
+        throw ProcessingError("the offset galvo Y positions are not finite");
+    }
+
+    if (yMinVolts < -kTestedYAmplitudeMaxVolts || yMaxVolts > kTestedYAmplitudeMaxVolts) {
+        throw ProcessingError("the galvo Y range is outside the tested range: yOffset=" +
+            std::to_string(parameters.yOffsetVolts) + " V +/- yAmplitude=" +
+            std::to_string(parameters.yAmplitudeVolts) + " V spans " +
+            std::to_string(yMinVolts) + " V to " + std::to_string(yMaxVolts) + " V");
     }
 
     if (parameters.activeLines > std::numeric_limits<std::size_t>::max() - parameters.flybackSamples) {
@@ -62,12 +91,13 @@ void validateGalvoScanParameters(const GalvoScanParameters& parameters) {
             std::to_string(parameters.flybackSamples));
     }
 
-    // The lead-in extends X below xMin, so the voltage is checked.
+    // The lead-in extends X below the active start, so the voltage is checked.
     if (parameters.leadInSamples > 0) {
         const double step = (parameters.xMaxVolts - parameters.xMinVolts) /
             static_cast<double>(parameters.activeLines - 1);
         const double leadInStart =
-            parameters.xMinVolts - static_cast<double>(parameters.leadInSamples) * step;
+            (parameters.xMinVolts - static_cast<double>(parameters.leadInSamples) * step) +
+            parameters.xOffsetVolts;
 
         if (!std::isfinite(leadInStart)) {
             throw ProcessingError("the galvo X lead-in start voltage is not finite");
@@ -126,8 +156,9 @@ double galvoXStepVolts(const GalvoScanParameters& parameters) {
 }
 
 double galvoXLeadInStartVolts(const GalvoScanParameters& parameters) {
-    return parameters.xMinVolts -
-        static_cast<double>(parameters.leadInSamples) * galvoXStepVolts(parameters);
+    return (parameters.xMinVolts -
+        static_cast<double>(parameters.leadInSamples) * galvoXStepVolts(parameters)) +
+        parameters.xOffsetVolts;
 }
 
 std::size_t totalBScansPerVolume(const GalvoScanParameters& parameters) {
@@ -168,13 +199,13 @@ double galvoYPosition(const GalvoScanParameters& parameters, std::size_t yStepIn
     }
 
     if (parameters.yStepsPerVolume == 1) {
-        return 0.0;
+        return parameters.yOffsetVolts;
     }
 
-    // Evenly spaced, both endpoints included.
     const double span = 2.0 * parameters.yAmplitudeVolts;
-    return -parameters.yAmplitudeVolts +
+    const double centred = -parameters.yAmplitudeVolts +
         span * static_cast<double>(yStepIndex) / static_cast<double>(parameters.yStepsPerVolume - 1);
+    return centred + parameters.yOffsetVolts;
 }
 
 std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
@@ -183,7 +214,9 @@ std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
 
     const double span = parameters.xMaxVolts - parameters.xMinVolts;
     const double step = galvoXStepVolts(parameters);
-    const double leadInStart = galvoXLeadInStartVolts(parameters);
+    const double offset = parameters.xOffsetVolts;
+    const double leadInStart =
+        parameters.xMinVolts - static_cast<double>(parameters.leadInSamples) * step;
     const std::size_t activeStart = parameters.leadInSamples;
     const std::size_t flybackStart = activeStart + parameters.activeLines;
 
@@ -196,13 +229,13 @@ std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
         // The last lead-in sample is one step before xMin.
         for (std::size_t i = 0; i < parameters.leadInSamples; i++) {
             const double stepsBeforeMin = static_cast<double>(parameters.leadInSamples - i);
-            waveform[base + i] = parameters.xMinVolts - stepsBeforeMin * step;
+            waveform[base + i] = (parameters.xMinVolts - stepsBeforeMin * step) + offset;
         }
 
         // Active forward sweep, unchanged by the lead-in.
         for (std::size_t i = 0; i < parameters.activeLines; i++) {
             const double t = static_cast<double>(i) / static_cast<double>(parameters.activeLines - 1);
-            waveform[base + activeStart + i] = parameters.xMinVolts + span * t;
+            waveform[base + activeStart + i] = (parameters.xMinVolts + span * t) + offset;
         }
 
         // Flyback: one linear return to where the lead-in starts, which is
@@ -210,7 +243,7 @@ std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
         const double returnSpan = parameters.xMaxVolts - leadInStart;
         for (std::size_t j = 0; j < parameters.flybackSamples; j++) {
             const double t = static_cast<double>(j + 1) / static_cast<double>(parameters.flybackSamples);
-            waveform[base + flybackStart + j] = parameters.xMaxVolts - returnSpan * t;
+            waveform[base + flybackStart + j] = (parameters.xMaxVolts - returnSpan * t) + offset;
         }
     }
 
@@ -219,33 +252,41 @@ std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters) {
 
 std::vector<double> buildGalvoYWaveform(const GalvoScanParameters& parameters) {
     const std::size_t cycleSamples = scanCycleSamples(parameters);
-    std::vector<double> waveform(volumeSampleCount(parameters), 0.0);
+    std::vector<double> waveform(volumeSampleCount(parameters), parameters.yOffsetVolts);
 
-    // One Y step means no volumetric stepping, so Y stays parked at 0 V.
+    // One Y step means no volumetric stepping, so Y holds the offset for the
+    // whole volume, which is 0 V when no Y offset is configured.
     if (parameters.yStepsPerVolume == 1) {
         return waveform;
     }
 
     const std::size_t totalBScans = totalBScansPerVolume(parameters);
 
+    // Built from the centred positions and translated at the end, exactly as
+    // the X waveform is, so the offset shifts the whole trajectory instead of
+    // rounding the flyback interpolation differently.
+    GalvoScanParameters centred = parameters;
+    centred.yOffsetVolts = 0.0;
+    const double offset = parameters.yOffsetVolts;
+
     for (std::size_t bScan = 0; bScan < totalBScans; bScan++) {
         const std::size_t base = bScan * cycleSamples;
 
-        const double currentY = galvoYPosition(parameters, yStepForBScan(parameters, bScan));
+        const double currentY = galvoYPosition(centred, yStepForBScan(centred, bScan));
         const std::size_t nextBScan = (bScan + 1) % totalBScans;
-        const double nextY = galvoYPosition(parameters, yStepForBScan(parameters, nextBScan));
+        const double nextY = galvoYPosition(centred, yStepForBScan(centred, nextBScan));
 
         // Held exactly still for the lead-in and the whole active sweep: one
         // B-scan is one Y plane, and the lead-in settles Y as well as X.
         const std::size_t heldSamples = parameters.leadInSamples + parameters.activeLines;
         for (std::size_t i = 0; i < heldSamples; i++) {
-            waveform[base + i] = currentY;
+            waveform[base + i] = currentY + offset;
         }
 
         // Moved during flyback.
         for (std::size_t j = 0; j < parameters.flybackSamples; j++) {
             const double t = static_cast<double>(j + 1) / static_cast<double>(parameters.flybackSamples);
-            waveform[base + heldSamples + j] = currentY + (nextY - currentY) * t;
+            waveform[base + heldSamples + j] = (currentY + (nextY - currentY) * t) + offset;
         }
     }
 

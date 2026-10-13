@@ -20,6 +20,13 @@ struct GalvoScanParameters {
     double xMaxVolts = 0.0;
     double yAmplitudeVolts = 0.0;     // half-range of the volume's Y sweep
 
+    // Translate the finished scan without changing its span: every X command
+    // is shifted by xOffsetVolts and every Y command by yOffsetVolts. 0 V is
+    // not assumed to be the optical centre, so this is how the scan is moved
+    // onto it. Parking is unaffected and still goes to kParkedGalvoVolts.
+    double xOffsetVolts = 0.0;
+    double yOffsetVolts = 0.0;
+
     // Unique Y positions in one volume. 1 is the non-volumetric case.
     std::size_t yStepsPerVolume = 1;
 
@@ -28,10 +35,9 @@ struct GalvoScanParameters {
     std::size_t bScansPerYStep = 1;
 };
 
-// Currently tested galvo envelope. Commands outside it are refused.
 constexpr double kTestedXMinVolts = -2;
 constexpr double kTestedXMaxVolts = 2;
-constexpr double kTestedYAmplitudeMaxVolts = 1.0;
+constexpr double kTestedYAmplitudeMaxVolts = 2.0;
 
 void validateGalvoScanParameters(const GalvoScanParameters& parameters);
 
@@ -44,11 +50,12 @@ std::size_t activeStartRow(const GalvoScanParameters& parameters);
 
 // The commanded X increment between consecutive active samples. This is the
 // active ramp's own step, (xMax - xMin) / (activeLines - 1), and the lead-in
-// is a backward extension of it at exactly this slope.
+// is a backward extension of it at exactly this slope. The X offset shifts
+// the whole ramp, so it does not change the step.
 double galvoXStepVolts(const GalvoScanParameters& parameters);
 
-// Where the lead-in starts: xMinVolts - leadInSamples * galvoXStepVolts().
-// Equals xMinVolts when leadInSamples is 0.
+// The commanded voltage the lead-in starts at: xMinVolts + xOffsetVolts - leadInSamples * galvoXStepVolts()
+// Equals xMinVolts + xOffsetVolts when leadInSamples is 0.
 double galvoXLeadInStartVolts(const GalvoScanParameters& parameters);
 
 // yStepsPerVolume * bScansPerYStep
@@ -68,8 +75,8 @@ std::size_t volumeSampleCount(const GalvoScanParameters& parameters);
 
 // Y for one Y STEP of the volume, not for one B-scan: every B-scan at a step
 // shares this value. Positions are evenly spaced and include both endpoints:
-//   yStepsPerVolume == 1   ->  0 V, whatever yAmplitude is
-//   yStepsPerVolume >= 2   ->  y[s] = -yAmplitude + 2*yAmplitude*s/(N-1)
+//   yStepsPerVolume == 1   ->  yOffsetVolts, whatever yAmplitude is
+//   yStepsPerVolume >= 2   ->  y[s] = yOffsetVolts - yAmplitude + 2*yAmplitude*s/(N-1)
 double galvoYPosition(const GalvoScanParameters& parameters, std::size_t yStepIndex);
 
 // X repeats one single-B-scan trajectory per B-scan, in three parts:
@@ -80,11 +87,14 @@ double galvoYPosition(const GalvoScanParameters& parameters, std::size_t yStepIn
 //
 // where xPre is galvoXLeadInStartVolts(). Only the active part is
 // reconstructed. With leadInSamples == 0 this is the plain forward sweep plus
-// linear flyback, returning to xMin.
+// linear flyback, returning to xMin. xOffsetVolts is added to every sample of
+// all three parts, so the trajectory translates and never stretches.
 std::vector<double> buildGalvoXWaveform(const GalvoScanParameters& parameters);
 
 // Y holds its step's position through each B-scan's lead-in and active
-// samples, so the lead-in settles both axes.
+// samples, so the lead-in settles both axes. yOffsetVolts is included in
+// every position, so a single-Y-step volume commands yOffsetVolts rather
+// than 0 V.
 // The flyback moves to the next B-scan's position, which is the same value while
 // repeating at one step, so Y only ever moves on the last repeat of a step.
 // The final B-scan's flyback returns Y to the first position.
