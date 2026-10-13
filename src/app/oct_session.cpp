@@ -89,6 +89,7 @@ OctSession::OctSession(const OctSessionConfig& config)
     scanCycleSamples_(0),
     volumeSampleCount_(0),
     depthBins_(0),
+    nominalBScanRateHz_(0.0),
     processingDims_{0, 0},
     acquisitionDims_{0, 0},
     stopRequested_(false),
@@ -110,7 +111,6 @@ OctSession::OctSession(const OctSessionConfig& config)
     intervalTimedFrames_(0),
     intervalPreviewConversionSumMs_(0.0),
     intervalTimedPreviews_(0),
-    previewScheduler_(config.previewRateHz),
     intervalStart_() {
     // Rejects an unusable configuration before anything else exists.
     validateOctSessionConfig(config_);
@@ -120,6 +120,7 @@ OctSession::OctSession(const OctSessionConfig& config)
     scanCycleSamples_ = oct::scanCycleSamples(scan);
     volumeSampleCount_ = oct::volumeSampleCount(scan);
     depthBins_ = config_.spectralSamples / 2;
+    nominalBScanRateHz_ = oct::nominalBScanRateHz(config_);
     processingDims_ = FrameDimensions{config_.spectralSamples, config_.activeLines};
     acquisitionDims_ = FrameDimensions{config_.spectralSamples, scanCycleSamples_};
 
@@ -191,9 +192,11 @@ void OctSession::run() {
     std::uint8_t* const previewDownloadPixels = static_cast<std::uint8_t*>(previewDownloadBuffer.get());
 
     log(OctLogLevel::Info, "preview: " + std::to_string(pipeline.previewWidth()) + " x " +
-        std::to_string(pipeline.previewHeight()) + " 8-bit, target " +
-        toString(config_.previewRateHz, 1) + " Hz (one every " +
-        toString(previewScheduler_.periodMs(), 3) + " ms)");
+        std::to_string(pipeline.previewHeight()) + " 8-bit");
+
+    // Per-run, so a stop and start always begins a fresh phase. Built from
+    // the derived B-scan rate, which needs the validated scan geometry.
+    PreviewScheduler previewScheduler(nominalBScanRateHz_, config_.previewRateHz);
 
     const std::vector<double> xWaveform = buildGalvoXWaveform(scan);
     const std::vector<double> yWaveform = buildGalvoYWaveform(scan);
@@ -212,6 +215,18 @@ void OctSession::run() {
         std::to_string(config_.activeLines) + " active + " +
         std::to_string(config_.flybackSamples) + " flyback), " +
         std::to_string(volumeSampleCount_) + " per volume");
+
+    // The engine does not program the camera: this rate is what the operator
+    // says the camera was set to with SimpleCom (w tper / w tint). If the two
+    // disagree, every rate derived below is wrong by the same factor.
+    log(OctLogLevel::Info, "camera A-line rate: " + toString(config_.aLineRateHz / 1000.0, 1) +
+        " kHz (declared; configure camera externally)");
+    // The physical frame height is already in the scan line above.
+    log(OctLogLevel::Info, "physical B-scan rate: " + toString(nominalBScanRateHz_, 1) + " Hz");
+    // A target, not a guarantee: the achieved rate cannot exceed the B-scan
+    // rate, and a busy display path lowers it further.
+    log(OctLogLevel::Info, "preview target: " + toString(config_.previewRateHz, 1) + " Hz (" +
+        toString(previewScheduler.effectivePreviewRateHz(), 1) + " Hz effective)");
 
     log(OctLogLevel::Info, "dma buffers: " + std::to_string(source.bufferCount()));
     log(OctLogLevel::Info, "frame bytes: " + std::to_string(source.frameBytes()));
@@ -246,11 +261,9 @@ void OctSession::run() {
 
     setState(OctSessionState::Running);
 
-    // The preview schedule starts here, so the first processed B-scan is
-    // already due and the operator sees an image without waiting a period.
-    const std::chrono::steady_clock::time_point runStart = std::chrono::steady_clock::now();
-    previewScheduler_.start(runStart);
-    intervalStart_ = runStart;
+    // Only the diagnostics interval is wall-clock based. Preview selection is
+    // not: the scheduler counts B-scans.
+    intervalStart_ = std::chrono::steady_clock::now();
 
     // Drains one reporting interval. Runs on this thread only.
     auto reportDiagnostics = [&](bool includeMcc) {
@@ -309,6 +322,7 @@ void OctSession::run() {
 
         stats.previewsGenerated = previewsGenerated_;
         stats.intervalPreviews = intervalPreviews_;
+        stats.nominalBScanRateHz = nominalBScanRateHz_;
         stats.previewTargetRateHz = config_.previewRateHz;
 
         const double intervalSeconds =
@@ -397,10 +411,10 @@ void OctSession::run() {
             }
         }
 
-        // Decided before processing, from elapsed time rather than from the
-        // B-scan count: at most one attempt per B-scan, missed deadlines
-        // skipped rather than queued, and never a wait for the next one.
-        const bool generatePreview = previewScheduler_.due(std::chrono::steady_clock::now());
+        // Decided before processing, and asked exactly once per acquired
+        // B-scan: this frame either is a preview frame or is not. No clock is
+        // read, so CPU jitter cannot move the selection.
+        const bool generatePreview = previewScheduler.due();
 
         // The reconstructed window: activeLines rows starting after the
         // lead-in. Raw capture saves exactly these rows, so it is derived
@@ -472,7 +486,7 @@ void OctSession::run() {
             if (previewCallback_) {
                 const std::size_t spectrumALine = config_.activeLines / 2;
                 const std::uint16_t* const spectrumSource =
-                    acquired.frame.data() + spectrumALine * config_.spectralSamples;
+                    activeFrame.data() + spectrumALine * config_.spectralSamples;
 
                 const auto copyStart = std::chrono::steady_clock::now();
                 const PreviewFramePtr frame = makeOctPreviewFrame(previewDownloadPixels,

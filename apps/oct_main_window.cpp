@@ -96,6 +96,7 @@ void OctMainWindow::buildUi() {
     // Defaults match the tested 250 kHz repeated B-scan configuration.
     spectralSamplesEdit_ = new QLineEdit(QStringLiteral("2048"), configBox);
     activeLinesEdit_ = new QLineEdit(QStringLiteral("1024"), configBox);
+    aLineRateKHzEdit_ = new QLineEdit(QStringLiteral("250"), configBox);
     c2Edit_ = new QLineEdit(QStringLiteral("0"), configBox);
     c3Edit_ = new QLineEdit(QStringLiteral("0"), configBox);
     xMinEdit_ = new QLineEdit(QStringLiteral("-1.5"), configBox);
@@ -108,6 +109,12 @@ void OctMainWindow::buildUi() {
 
     configLayout->addRow(QStringLiteral("Spectral samples:"), spectralSamplesEdit_);
     configLayout->addRow(QStringLiteral("Active A-lines:"), activeLinesEdit_);
+    aLineRateKHzEdit_->setToolTip(QStringLiteral(
+        "The camera A-line rate you have already configured externally with BitFlow "
+        "SimpleCom (w tper / w tint). This field does not program the camera. The engine "
+        "uses it only to work out the physical B-scan rate and which B-scans to preview, "
+        "so a value that disagrees with the camera makes those figures wrong."));
+    configLayout->addRow(QStringLiteral("A-line rate (kHz):"), aLineRateKHzEdit_);
     configLayout->addRow(QStringLiteral("C2:"), c2Edit_);
     configLayout->addRow(QStringLiteral("C3:"), c3Edit_);
     configLayout->addRow(QStringLiteral("X min (V):"), xMinEdit_);
@@ -288,6 +295,15 @@ bool OctMainWindow::readConfig(oct::OctSessionConfig& config, QString& error) co
         *field.target = value;
     }
 
+    bool rateOk = false;
+    const double aLineRateKHz = aLineRateKHzEdit_->text().trimmed().toDouble(&rateOk);
+    if (!rateOk) {
+        error = QStringLiteral("A-line rate must be a number, in kHz.");
+        return false;
+    }
+
+    config.aLineRateHz = aLineRateKHz * 1000.0;
+
     bool c2Ok = false;
     const double c2 = c2Edit_->text().trimmed().toDouble(&c2Ok);
     bool c3Ok = false;
@@ -309,6 +325,7 @@ void OctMainWindow::setConfigEnabled(bool enabled) {
     browseButton_->setEnabled(enabled);
     spectralSamplesEdit_->setEnabled(enabled);
     activeLinesEdit_->setEnabled(enabled);
+    aLineRateKHzEdit_->setEnabled(enabled);
     xMinEdit_->setEnabled(enabled);
     xMaxEdit_->setEnabled(enabled);
     yAmplitudeEdit_->setEnabled(enabled);
@@ -558,14 +575,16 @@ void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
 
     previewLabel_->setText(QStringLiteral(
         "Preview:\n"
-        "  target rate: %1 Hz\n"
-        "  actual rate: %2 Hz\n"
-        "  generated: %3\n"
-        "  displayed: %4\n"
-        "  replaced: %5\n"
-        "  conversion mean: %6 ms / preview\n"
-        "  D2H mean: %7 ms / preview\n"
-        "  host prep mean: %8 ms")
+        "  B-scan rate: %1 Hz\n"
+        "  target rate: %2 Hz\n"
+        "  actual rate: %3 Hz\n"
+        "  generated: %4\n"
+        "  displayed: %5\n"
+        "  replaced: %6\n"
+        "  conversion mean: %7 ms / preview\n"
+        "  D2H mean: %8 ms / preview\n"
+        "  host prep mean: %9 ms")
+        .arg(stats.nominalBScanRateHz, 0, 'f', 1)
         .arg(stats.previewTargetRateHz, 0, 'f', 1)
         .arg(stats.previewRateHz, 0, 'f', 1)
         .arg(stats.previewsGenerated)

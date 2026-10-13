@@ -69,6 +69,10 @@ std::size_t totalBScansPerVolume(const OctSessionConfig& config) {
     return totalBScansPerVolume(galvoScanFor(config));
 }
 
+double nominalBScanRateHz(const OctSessionConfig& config) {
+    return nominalBScanRateHz(config.aLineRateHz, scanCycleSamples(galvoScanFor(config)));
+}
+
 void validateOctSessionConfig(const OctSessionConfig& config) {
     if (config.calibrationPath.empty()) {
         throw ProcessingError("a calibration file path is required");
@@ -85,6 +89,7 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
     // Y step, and either product overflowing.
     const std::size_t cycleSamples = scanCycleSamples(scan);
     (void)volumeSampleCount(scan);
+    (void)nominalBScanRateHz(config);
 
     const FrameDimensions acquisitionDims{config.spectralSamples, cycleSamples};
     validateBitFlowDimensions(acquisitionDims);

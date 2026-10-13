@@ -60,6 +60,7 @@ private:
     QLineEdit* calibrationEdit_ = nullptr;
     QLineEdit* spectralSamplesEdit_ = nullptr;
     QLineEdit* activeLinesEdit_ = nullptr;
+    QLineEdit* aLineRateKHzEdit_ = nullptr;
     QLineEdit* leadInSamplesEdit_ = nullptr;
     QLineEdit* c2Edit_ = nullptr;
     QLineEdit* c3Edit_ = nullptr;

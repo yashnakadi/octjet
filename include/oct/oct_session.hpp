@@ -21,6 +21,9 @@
 
 namespace oct {
 
+// The camera A-line rate the engine assumes. It is configured externally.
+constexpr double kDefaultALineRateHz = 250000.0;
+
 struct OctSessionConfig {
     std::string calibrationPath;
     std::size_t spectralSamples = 2048;
@@ -47,6 +50,8 @@ struct OctSessionConfig {
 
     // Only required when volumesToSave > 0.
     std::string outputDirectory;
+
+    double aLineRateHz = kDefaultALineRateHz;
 
     // Target live preview rate. The rate actually achieved is additionally
     // bounded by the physical B-scan rate and by the display path.
@@ -83,6 +88,9 @@ double amortizedPreviewConversionMeanMs(double totalPreviewConversionMs, std::ui
 // Previews per second over a measured interval. Zero for an interval with no
 // previews or no elapsed time, rather than dividing by zero.
 double previewRateHzOver(std::uint64_t previews, double elapsedSeconds);
+
+// The implied B-scan rate from the configuration.
+double nominalBScanRateHz(const OctSessionConfig& config);
 
 // False when volumesToSave == 0.
 bool rawCaptureEnabled(const OctSessionConfig& config);
@@ -126,9 +134,10 @@ struct OctSessionStats {
     std::uint64_t previewsGenerated = 0;
     std::uint64_t intervalPreviews = 0;
 
+    double nominalBScanRateHz = 0.0;
     // The configured target rate.
     double previewTargetRateHz = 0.0;
-    // The rate actually achieved.
+    // The rate actually achieved, measured from the wall clock.
     double previewRateHz = 0.0;
 
     // The device-to-host transfer.
@@ -186,6 +195,7 @@ private:
     std::size_t scanCycleSamples_;
     std::size_t volumeSampleCount_;
     std::size_t depthBins_;
+    double nominalBScanRateHz_;
     FrameDimensions processingDims_;
     FrameDimensions acquisitionDims_;
 
@@ -222,9 +232,8 @@ private:
     double intervalPreviewConversionSumMs_;
     std::uint64_t intervalTimedPreviews_;
 
-    // Time-based preview cadence, owned by the thread running run() and reset
-    // when that run starts.
-    PreviewScheduler previewScheduler_;
+    // Wall-clock start of the current diagnostics interval. Used only to
+    // measure the preview rate actually achieved, never to select previews.
     std::chrono::steady_clock::time_point intervalStart_;
 
     void resetStageTiming();
@@ -250,8 +259,7 @@ public:
     // therefore one physical camera frame.
     std::size_t scanCycleSamples() const noexcept { return scanCycleSamples_; }
 
-    // One preview period, in milliseconds, for the configured target rate.
-    double previewPeriodMs() const noexcept { return previewScheduler_.periodMs(); }
+    double nominalBScanRateHz() const noexcept { return nominalBScanRateHz_; }
 
     // Physical row the reconstructed A-lines start at.
     std::size_t activeStartRow() const noexcept { return config_.leadInSamples; }

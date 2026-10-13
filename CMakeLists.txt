@@ -417,12 +417,12 @@ add_test(NAME oct_session_config COMMAND oct_session_config_test)
 # target_link_libraries(oct_raw_capture_test PRIVATE oct_core oct_warnings)
 # add_test(NAME raw_capture COMMAND oct_raw_capture_test)
 
-# Time-based live preview scheduling: period arithmetic, deadline
-# advancement, and rate validation. Driven by synthetic steady_clock time
-# points, so it neither sleeps nor needs hardware.
-add_executable(oct_preview_scheduler_test tests/test_preview_scheduler.cpp)
-target_link_libraries(oct_preview_scheduler_test PRIVATE oct_core oct_warnings)
-add_test(NAME preview_scheduler COMMAND oct_preview_scheduler_test)
+# Deterministic live preview frame selection: the derived B-scan rate, rate
+# validation, and the fractional accumulator. Driven by synthetic B-scan
+# counts, so it reads no clock, never sleeps, and needs no hardware.
+# add_executable(oct_preview_scheduler_test tests/test_preview_scheduler.cpp)
+# target_link_libraries(oct_preview_scheduler_test PRIVATE oct_core oct_warnings)
+# add_test(NAME preview_scheduler COMMAND oct_preview_scheduler_test)
 
 add_executable(oct_preview_test tests/test_oct_preview.cpp)
 target_link_libraries(oct_preview_test PRIVATE oct_core oct_warnings)

@@ -1,52 +1,50 @@
 #pragma once
 
-// Time-based live preview scheduling.
+// Deterministic live preview frame selection.
 
 #include "oct/processing_error.hpp"
 
-#include <chrono>
+#include <cstddef>
 
 namespace oct {
 
-// The live preview target, not the acquisition rate.
+// The live preview target. 60 Hz is a display rate, not an acquisition rate.
 constexpr double kDefaultPreviewRateHz = 60.0;
 
 void validatePreviewRateHz(double previewRateHz);
+void validateBScanRateHz(double bScanRateHz);
 
-// One preview period as a steady_clock duration. Computed through a
-// floating-point seconds duration so 60 Hz becomes 16.666666 ms rather than
-// being truncated to a whole millisecond. Validates the rate first.
-std::chrono::steady_clock::duration previewPeriodFor(double previewRateHz);
+// aLineRateHz / (leadInSamples + activeLines + flybackSamples)
+double nominalBScanRateHz(double aLineRateHz, std::size_t physicalALinesPerBScan);
 
-// Milliseconds in one period.
-double previewPeriodMs(std::chrono::steady_clock::duration period);
-
-// Owned by the thread running the acquisition loop.
+// Owned by the thread running the acquisition loop, for the length of one run.
+// Holds no static state, so every run starts a fresh phase.
 class PreviewScheduler {
 private:
-    std::chrono::steady_clock::duration period_;
-    std::chrono::steady_clock::time_point nextDeadline_;
-    bool started_;
+    double bScanRateHz_;
+    double previewRateHz_;
+    double effectiveRateHz_;
+
+    // Previews owed in units of B-scans, always in [0, bScanRateHz_).
+    double accumulator_;
+    bool previewed_;
 
 public:
-    explicit PreviewScheduler(double previewRateHz = kDefaultPreviewRateHz);
+    PreviewScheduler(double bScanRateHz, double previewRateHz = kDefaultPreviewRateHz);
 
-    std::chrono::steady_clock::duration period() const noexcept { return period_; }
-    double periodMs() const noexcept { return previewPeriodMs(period_); }
-    bool started() const noexcept { return started_; }
+    double bScanRateHz() const noexcept { return bScanRateHz_; }
 
-    // The deadline the next due() compares against. Only meaningful after start().
-    std::chrono::steady_clock::time_point nextDeadline() const noexcept { return nextDeadline_; }
+    // The configured target.
+    double previewRateHz() const noexcept { return previewRateHz_; }
 
-    // Begins a schedule at `now`, which is also the first deadline: the first
-    // processed B-scan is due immediately rather than one period late.
-    void start(std::chrono::steady_clock::time_point now);
+    // min(target, B-scan rate)
+    double effectivePreviewRateHz() const noexcept { return effectiveRateHz_; }
 
-    // True at most once per call, so one B-scan can never produce more than
-    // one preview attempt. Deadlines already in the past are skipped, never
-    // caught up on, and the schedule advances whether or not the caller acts
-    // on the answer. Never blocks, sleeps, or waits.
-    bool due(std::chrono::steady_clock::time_point now);
+    // Call exactly once per acquired B-scan. True for the first B-scan of a
+    // run, and afterwards whenever the fractional accumulator reaches one
+    // whole B-scan period, which spreads previews across the frames rather
+    // than rounding the ratio to an integer.
+    bool due();
 };
 
 } // namespace oct

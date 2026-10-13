@@ -397,6 +397,34 @@ void testActiveViewAndCaptureOffset() {
     }
     CHECK(noDiscardedRows);
     CHECK(saved.size() * sizeof(std::uint16_t) == bytesPerBScan);
+
+    // The raw spectrum shown next to the preview is taken from the middle
+    // A-line of the active region, so it must be indexed from the active view
+    // and not from the physical frame: with a lead-in those differ by
+    // leadIn rows, and the physical index would be a lead-in or early active
+    // line rather than the middle of the B-scan.
+    const std::size_t spectrumALine = activeLines / 2;
+    const std::uint16_t* const spectrumSource =
+        active.data() + spectrumALine * spectralSamples;
+    CHECK(spectrumSource == frame.data() + (leadIn + spectrumALine) * spectralSamples);
+    CHECK(spectrumSource[0] == leadIn + spectrumALine);
+
+    // What the old frame-based pointer would have read, for contrast: a row
+    // inside the lead-in.
+    const std::uint16_t* const physicalSource =
+        acquired.data() + spectrumALine * spectralSamples;
+    CHECK(physicalSource[0] == spectrumALine);
+    CHECK(physicalSource[0] < leadIn);
+    CHECK(spectrumSource != physicalSource);
+
+    // The whole spectrum sits inside the active region.
+    bool spectrumInsideActive = true;
+    for (std::size_t k = 0; k < spectralSamples; k++) {
+        if (spectrumSource[k] < leadIn || spectrumSource[k] >= leadIn + activeLines) {
+            spectrumInsideActive = false;
+        }
+    }
+    CHECK(spectrumInsideActive);
 }
 
 // GPU processing, its amortized preview share, and the two derived rates.
