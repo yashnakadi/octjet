@@ -3,12 +3,14 @@
 // The live OCT runtime, shared by every frontend.
 
 #include "oct/oct_preview.hpp"
+#include "oct/preview_scheduler.hpp"
 #include "oct/processing_error.hpp"
 #include "oct/raw_capture.hpp"
 #include "oct/raw_frame.hpp"
 #include "oct/scan_waveform.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <mutex>
 #include <cstdint>
@@ -45,6 +47,10 @@ struct OctSessionConfig {
 
     // Only required when volumesToSave > 0.
     std::string outputDirectory;
+
+    // Target live preview rate. The rate actually achieved is additionally
+    // bounded by the physical B-scan rate and by the display path.
+    double previewRateHz = kDefaultPreviewRateHz;
 };
 
 class PendingDispersionRequest {
@@ -73,6 +79,10 @@ std::size_t totalBScansPerVolume(const OctSessionConfig& config);
 RawCapturePlan capturePlanFor(const OctSessionConfig& config);
 
 double amortizedPreviewConversionMeanMs(double totalPreviewConversionMs, std::uint64_t processedBScans);
+
+// Previews per second over a measured interval. Zero for an interval with no
+// previews or no elapsed time, rather than dividing by zero.
+double previewRateHzOver(std::uint64_t previews, double elapsedSeconds);
 
 // False when volumesToSave == 0.
 bool rawCaptureEnabled(const OctSessionConfig& config);
@@ -115,6 +125,11 @@ struct OctSessionStats {
 
     std::uint64_t previewsGenerated = 0;
     std::uint64_t intervalPreviews = 0;
+
+    // The configured target rate.
+    double previewTargetRateHz = 0.0;
+    // The rate actually achieved.
+    double previewRateHz = 0.0;
 
     // The device-to-host transfer.
     double previewDownloadMeanMs = 0.0;
@@ -207,6 +222,11 @@ private:
     double intervalPreviewConversionSumMs_;
     std::uint64_t intervalTimedPreviews_;
 
+    // Time-based preview cadence, owned by the thread running run() and reset
+    // when that run starts.
+    PreviewScheduler previewScheduler_;
+    std::chrono::steady_clock::time_point intervalStart_;
+
     void resetStageTiming();
     void setState(OctSessionState state);
     void log(OctLogLevel level, const std::string& message);
@@ -229,6 +249,9 @@ public:
     // leadInSamples + activeLines + flybackSamples: one B-scan, and
     // therefore one physical camera frame.
     std::size_t scanCycleSamples() const noexcept { return scanCycleSamples_; }
+
+    // One preview period, in milliseconds, for the configured target rate.
+    double previewPeriodMs() const noexcept { return previewScheduler_.periodMs(); }
 
     // Physical row the reconstructed A-lines start at.
     std::size_t activeStartRow() const noexcept { return config_.leadInSamples; }

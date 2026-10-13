@@ -4,6 +4,7 @@
 
 #include "oct/bitflow_geometry.hpp"
 #include "oct/dispersion.hpp"
+#include "oct/preview_scheduler.hpp"
 #include "oct/raw_capture.hpp"
 #include "oct/scan_waveform.hpp"
 
@@ -77,6 +78,7 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
         throw ProcessingError("dispersion coefficients must be finite");
     }
 
+    validatePreviewRateHz(config.previewRateHz);
     const GalvoScanParameters scan = galvoScanFor(config);
 
     // Rejects yStepsPerVolume == 0, bScansPerYStep == 0, repeats at a single
@@ -124,7 +126,16 @@ double amortizedPreviewConversionMeanMs(double totalPreviewConversionMs,
         return 0.0;
     }
 
+    // The measured total over the B-scans actually processed.
     return totalPreviewConversionMs / static_cast<double>(processedBScans);
+}
+
+double previewRateHzOver(std::uint64_t previews, double elapsedSeconds) {
+    if (previews == 0 || !(elapsedSeconds > 0.0)) {
+        return 0.0;
+    }
+
+    return static_cast<double>(previews) / elapsedSeconds;
 }
 
 double percentileMs(const std::vector<double>& sortedSamples, double fraction) {

@@ -98,6 +98,7 @@ target_compile_options(oct_warnings INTERFACE
 add_library(oct_core STATIC
   src/acquisition/bitflow_geometry.cpp
   src/app/oct_session_config.cpp
+  src/app/preview_scheduler.cpp
   src/app/raw_capture.cpp
   src/hardware/scan_waveform.cpp
   src/common/raw_frame.cpp
@@ -415,6 +416,13 @@ add_test(NAME oct_session_config COMMAND oct_session_config_test)
 # add_executable(oct_raw_capture_test tests/test_raw_capture.cpp)
 # target_link_libraries(oct_raw_capture_test PRIVATE oct_core oct_warnings)
 # add_test(NAME raw_capture COMMAND oct_raw_capture_test)
+
+# Time-based live preview scheduling: period arithmetic, deadline
+# advancement, and rate validation. Driven by synthetic steady_clock time
+# points, so it neither sleeps nor needs hardware.
+add_executable(oct_preview_scheduler_test tests/test_preview_scheduler.cpp)
+target_link_libraries(oct_preview_scheduler_test PRIVATE oct_core oct_warnings)
+add_test(NAME preview_scheduler COMMAND oct_preview_scheduler_test)
 
 add_executable(oct_preview_test tests/test_oct_preview.cpp)
 target_link_libraries(oct_preview_test PRIVATE oct_core oct_warnings)

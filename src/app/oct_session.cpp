@@ -32,8 +32,6 @@ namespace {
 
 constexpr std::uint64_t kDiagnosticsEveryNthFrame = 1000;
 
-constexpr std::uint64_t kPreviewEveryNthFrame = 10;
-
 std::string toString(double value, int decimals = 3) {
     char text[64];
     std::snprintf(text, sizeof(text), "%.*f", decimals, value);
@@ -111,7 +109,9 @@ OctSession::OctSession(const OctSessionConfig& config)
     intervalImageFormationSumMs_(0.0),
     intervalTimedFrames_(0),
     intervalPreviewConversionSumMs_(0.0),
-    intervalTimedPreviews_(0) {
+    intervalTimedPreviews_(0),
+    previewScheduler_(config.previewRateHz),
+    intervalStart_() {
     // Rejects an unusable configuration before anything else exists.
     validateOctSessionConfig(config_);
 
@@ -191,8 +191,9 @@ void OctSession::run() {
     std::uint8_t* const previewDownloadPixels = static_cast<std::uint8_t*>(previewDownloadBuffer.get());
 
     log(OctLogLevel::Info, "preview: " + std::to_string(pipeline.previewWidth()) + " x " +
-        std::to_string(pipeline.previewHeight()) + " 8-bit, every " +
-        std::to_string(kPreviewEveryNthFrame) + " frames");
+        std::to_string(pipeline.previewHeight()) + " 8-bit, target " +
+        toString(config_.previewRateHz, 1) + " Hz (one every " +
+        toString(previewScheduler_.periodMs(), 3) + " ms)");
 
     const std::vector<double> xWaveform = buildGalvoXWaveform(scan);
     const std::vector<double> yWaveform = buildGalvoYWaveform(scan);
@@ -245,6 +246,12 @@ void OctSession::run() {
 
     setState(OctSessionState::Running);
 
+    // The preview schedule starts here, so the first processed B-scan is
+    // already due and the operator sees an image without waiting a period.
+    const std::chrono::steady_clock::time_point runStart = std::chrono::steady_clock::now();
+    previewScheduler_.start(runStart);
+    intervalStart_ = runStart;
+
     // Drains one reporting interval. Runs on this thread only.
     auto reportDiagnostics = [&](bool includeMcc) {
         if (!statsCallback_ || processingSamples_.empty()) {
@@ -252,8 +259,14 @@ void OctSession::run() {
             intervalPreviews_ = 0;
             intervalPreviewSumMs_ = 0.0;
             intervalPreviewMaxMs_ = 0.0;
+            intervalStart_ = std::chrono::steady_clock::now();
             return;
         }
+
+        // Closes the interval before any sorting or reporting work, so the
+        // measured preview rate covers acquisition only.
+        const std::chrono::steady_clock::time_point intervalEnd =
+            std::chrono::steady_clock::now();
 
         // Sorted in place
         std::sort(processingSamples_.begin(), processingSamples_.end());
@@ -296,6 +309,12 @@ void OctSession::run() {
 
         stats.previewsGenerated = previewsGenerated_;
         stats.intervalPreviews = intervalPreviews_;
+        stats.previewTargetRateHz = config_.previewRateHz;
+
+        const double intervalSeconds =
+            std::chrono::duration<double>(intervalEnd - intervalStart_).count();
+        stats.previewRateHz = previewRateHzOver(intervalPreviews_, intervalSeconds);
+
         if (intervalPreviews_ > 0) {
             stats.previewDownloadMeanMs = intervalPreviewSumMs_ / static_cast<double>(intervalPreviews_);
             stats.previewDownloadMaxMs = intervalPreviewMaxMs_;
@@ -321,6 +340,7 @@ void OctSession::run() {
         intervalPreviewMaxMs_ = 0.0;
         intervalHostFrameSumMs_ = 0.0;
         intervalHostFrameMaxMs_ = 0.0;
+        intervalStart_ = intervalEnd;
         resetStageTiming();
     };
 
@@ -377,8 +397,10 @@ void OctSession::run() {
             }
         }
 
-        // Decided before processing
-        const bool generatePreview = ((processedFrames_ + 1) % kPreviewEveryNthFrame) == 0;
+        // Decided before processing, from elapsed time rather than from the
+        // B-scan count: at most one attempt per B-scan, missed deadlines
+        // skipped rather than queued, and never a wait for the next one.
+        const bool generatePreview = previewScheduler_.due(std::chrono::steady_clock::now());
 
         // The reconstructed window: activeLines rows starting after the
         // lead-in. Raw capture saves exactly these rows, so it is derived

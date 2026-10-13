@@ -556,16 +556,18 @@ void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
         .arg(stats.processingP95Ms, 0, 'f', 2)
         .arg(stats.processingP99Ms, 0, 'f', 2));
 
-    // "generated" is the session's count. "replaced" is presentation-only
-    // dropping by this window and never means a lost acquisition frame.
     previewLabel_->setText(QStringLiteral(
         "Preview:\n"
-        "  generated: %1\n"
-        "  displayed: %2\n"
-        "  replaced: %3\n"
-        "  conversion mean: %4 ms / preview\n"
-        "  D2H mean: %5 ms / preview\n"
-        "  host prep mean: %6 ms")
+        "  target rate: %1 Hz\n"
+        "  actual rate: %2 Hz\n"
+        "  generated: %3\n"
+        "  displayed: %4\n"
+        "  replaced: %5\n"
+        "  conversion mean: %6 ms / preview\n"
+        "  D2H mean: %7 ms / preview\n"
+        "  host prep mean: %8 ms")
+        .arg(stats.previewTargetRateHz, 0, 'f', 1)
+        .arg(stats.previewRateHz, 0, 'f', 1)
         .arg(stats.previewsGenerated)
         .arg(previewsDisplayed_)
         .arg(previewsReplaced_)
