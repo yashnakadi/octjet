@@ -30,8 +30,6 @@ namespace oct {
 
 namespace {
 
-constexpr std::uint64_t kDiagnosticsEveryNthFrame = 1000;
-
 std::string toString(double value, int decimals = 3) {
     char text[64];
     std::snprintf(text, sizeof(text), "%.*f", decimals, value);
@@ -99,18 +97,7 @@ OctSession::OctSession(const OctSessionConfig& config)
     runProcessingSumMs_(0.0),
     runProcessingMaxMs_(0.0),
     previewsGenerated_(0),
-    intervalPreviews_(0),
-    intervalPreviewSumMs_(0.0),
-    intervalPreviewMaxMs_(0.0),
-    intervalHostFrameSumMs_(0.0),
-    intervalHostFrameMaxMs_(0.0),
-    intervalBackgroundSumMs_(0.0),
-    intervalPreprocessingSumMs_(0.0),
-    intervalFftSumMs_(0.0),
-    intervalImageFormationSumMs_(0.0),
-    intervalTimedFrames_(0),
-    intervalPreviewConversionSumMs_(0.0),
-    intervalTimedPreviews_(0),
+    diagnostics_(),
     intervalStart_() {
     // Rejects an unusable configuration before anything else exists.
     validateOctSessionConfig(config_);
@@ -124,20 +111,10 @@ OctSession::OctSession(const OctSessionConfig& config)
     processingDims_ = FrameDimensions{config_.spectralSamples, config_.activeLines};
     acquisitionDims_ = FrameDimensions{config_.spectralSamples, scanCycleSamples_};
 
-    processingSamples_.reserve(kDiagnosticsEveryNthFrame);
+    // The accumulator reserved a whole interval in its own constructor.
 }
 
 OctSession::~OctSession() = default;
-
-void OctSession::resetStageTiming() {
-    intervalBackgroundSumMs_ = 0.0;
-    intervalPreprocessingSumMs_ = 0.0;
-    intervalFftSumMs_ = 0.0;
-    intervalImageFormationSumMs_ = 0.0;
-    intervalTimedFrames_ = 0;
-    intervalPreviewConversionSumMs_ = 0.0;
-    intervalTimedPreviews_ = 0;
-}
 
 void OctSession::setState(OctSessionState state) {
     if (stateCallback_) {
@@ -276,96 +253,47 @@ void OctSession::run() {
     intervalStart_ = std::chrono::steady_clock::now();
 
     // Drains one reporting interval. Runs on this thread only.
+    // `complete` reports are the ones triggered every
+    // kDiagnosticsEveryNthFrame frames; the one at shutdown covers whatever
+    // has accumulated since and says so through stats.intervalComplete.
     auto reportDiagnostics = [&](bool includeMcc) {
-        if (!statsCallback_ || processingSamples_.empty()) {
-            processingSamples_.clear();
-            intervalPreviews_ = 0;
-            intervalPreviewSumMs_ = 0.0;
-            intervalPreviewMaxMs_ = 0.0;
-            intervalStart_ = std::chrono::steady_clock::now();
-            return;
-        }
-
-        // Closes the interval before any sorting or reporting work, so the
+        // The interval is closed before any sorting or reporting work, so the
         // measured preview rate covers acquisition only.
-        const std::chrono::steady_clock::time_point intervalEnd =
-            std::chrono::steady_clock::now();
+        const std::chrono::steady_clock::time_point intervalEnd = std::chrono::steady_clock::now();
+        const double intervalSeconds = std::chrono::duration<double>(intervalEnd - intervalStart_).count();
 
-        // Sorted in place
-        std::sort(processingSamples_.begin(), processingSamples_.end());
+        if (statsCallback_ && !diagnostics_.empty()) {
+            OctSessionStats stats;
 
-        double intervalSumMs = 0.0;
-        for (std::size_t i = 0; i < processingSamples_.size(); i++) {
-            intervalSumMs += processingSamples_[i];
+            // Whole-run figures, which no report resets.
+            stats.processedFrames = processedFrames_;
+            stats.droppedFrames = droppedFrames_;
+            stats.runProcessingMeanMs = (processedFrames_ == 0)
+                ? 0.0
+                : runProcessingSumMs_ / static_cast<double>(processedFrames_);
+            stats.runProcessingMaxMs = runProcessingMaxMs_;
+            stats.previewsGenerated = previewsGenerated_;
+            stats.nominalBScanRateHz = nominalBScanRateHz_;
+            stats.previewTargetRateHz = config_.previewRateHz;
+
+            // Everything else comes from this interval's samples alone.
+            diagnostics_.summarize(stats, intervalSeconds);
+
+            if (includeMcc) {
+                const MccScanStatus mccStatus = scanController.status();
+                stats.mccStatusValid = true;
+                stats.mccRunning = mccStatus.running;
+                stats.mccCurrentScanCount = mccStatus.currentScanCount;
+                stats.mccCurrentTotalCount = mccStatus.currentTotalCount;
+                stats.mccCurrentIndex = mccStatus.currentIndex;
+            }
+
+            statsCallback_(stats);
         }
 
-        OctSessionStats stats;
-        stats.processedFrames = processedFrames_;
-        stats.droppedFrames = droppedFrames_;
-        stats.runProcessingMeanMs = (processedFrames_ == 0) ? 0.0 : runProcessingSumMs_ / static_cast<double>(processedFrames_);
-        stats.runProcessingMaxMs = runProcessingMaxMs_;
-
-        stats.intervalFrames = static_cast<std::uint64_t>(processingSamples_.size());
-        stats.processingMeanMs = intervalSumMs / static_cast<double>(processingSamples_.size());
-        stats.processingMaxMs = processingSamples_.back();
-        stats.processingP95Ms = percentileMs(processingSamples_, 0.95);
-        stats.processingP99Ms = percentileMs(processingSamples_, 0.99);
-
-        if (intervalTimedFrames_ > 0) {
-            const double frames = static_cast<double>(intervalTimedFrames_);
-            stats.backgroundMeanMs = intervalBackgroundSumMs_ / frames;
-            stats.spectralPreprocessingMeanMs = intervalPreprocessingSumMs_ / frames;
-            stats.fftMeanMs = intervalFftSumMs_ / frames;
-            stats.imageFormationMeanMs = intervalImageFormationSumMs_ / frames;
-            stats.gpuPipelineMeanMs = stats.backgroundMeanMs + stats.spectralPreprocessingMeanMs +
-                stats.fftMeanMs + stats.imageFormationMeanMs;
-        }
-
-        // Divided by the previews actually generated, never by the frame count.
-        if (intervalTimedPreviews_ > 0) {
-            stats.previewConversionMeanMs =
-                intervalPreviewConversionSumMs_ / static_cast<double>(intervalTimedPreviews_);
-        }
-
-        stats.previewConversionAmortizedMeanMs =
-            amortizedPreviewConversionMeanMs(intervalPreviewConversionSumMs_, intervalTimedFrames_);
-
-        stats.previewsGenerated = previewsGenerated_;
-        stats.intervalPreviews = intervalPreviews_;
-        stats.nominalBScanRateHz = nominalBScanRateHz_;
-        stats.previewTargetRateHz = config_.previewRateHz;
-
-        const double intervalSeconds =
-            std::chrono::duration<double>(intervalEnd - intervalStart_).count();
-        stats.previewRateHz = previewRateHzOver(intervalPreviews_, intervalSeconds);
-
-        if (intervalPreviews_ > 0) {
-            stats.previewDownloadMeanMs = intervalPreviewSumMs_ / static_cast<double>(intervalPreviews_);
-            stats.previewDownloadMaxMs = intervalPreviewMaxMs_;
-            stats.previewHostFrameMeanMs = intervalHostFrameSumMs_ / static_cast<double>(intervalPreviews_);
-            stats.previewHostFrameMaxMs = intervalHostFrameMaxMs_;
-        }
-
-        if (includeMcc) {
-            const MccScanStatus mccStatus = scanController.status();
-            stats.mccStatusValid = true;
-            stats.mccRunning = mccStatus.running;
-            stats.mccCurrentScanCount = mccStatus.currentScanCount;
-            stats.mccCurrentTotalCount = mccStatus.currentTotalCount;
-            stats.mccCurrentIndex = mccStatus.currentIndex;
-        }
-
-        statsCallback_(stats);
-
-        // clear() keeps the reserved capacity, so no reallocation happens.
-        processingSamples_.clear();
-        intervalPreviews_ = 0;
-        intervalPreviewSumMs_ = 0.0;
-        intervalPreviewMaxMs_ = 0.0;
-        intervalHostFrameSumMs_ = 0.0;
-        intervalHostFrameMaxMs_ = 0.0;
+        // Reset whether or not anything was reported.
+        diagnostics_.reset();
         intervalStart_ = intervalEnd;
-        resetStageTiming();
     };
 
     // --- Live loop --------------------------------------------------------
@@ -466,32 +394,25 @@ void OctSession::run() {
 
         processedFrames_++;
 
-        processingSamples_.push_back(processingMs);
         runProcessingSumMs_ += processingMs;
         if (processingMs > runProcessingMaxMs_) {
             runProcessingMaxMs_ = processingMs;
         }
 
-        // GPU stage times for this frame.
+        // The wall-clock latency and the GPU stage times of this frame enter
+        // the interval together, so every mean in a report divides by the
+        // same frame count.
         const OctPipelineTiming& timing = pipeline.lastTiming();
-        intervalBackgroundSumMs_ += timing.backgroundMs;
-        intervalPreprocessingSumMs_ += timing.spectralPreprocessingMs;
-        intervalFftSumMs_ += timing.fftMs;
-        intervalImageFormationSumMs_ += timing.imageFormationMs;
-        intervalTimedFrames_++;
+        diagnostics_.addFrame(processingMs, timing.backgroundMs, timing.spectralPreprocessingMs,
+            timing.fftMs, timing.imageFormationMs);
 
         if (timing.previewGenerated) {
-            intervalPreviewConversionSumMs_ += timing.previewConversionMs;
-            intervalTimedPreviews_++;
+            diagnostics_.addPreviewConversion(timing.previewConversionMs);
         }
 
         if (generatePreview) {
             previewsGenerated_++;
-            intervalPreviews_++;
-            intervalPreviewSumMs_ += previewDownloadMs;
-            if (previewDownloadMs > intervalPreviewMaxMs_) {
-                intervalPreviewMaxMs_ = previewDownloadMs;
-            }
+            diagnostics_.addPreview(previewDownloadMs);
 
             if (previewCallback_) {
                 const std::size_t spectrumALine = config_.activeLines / 2;
@@ -504,12 +425,8 @@ void OctSession::run() {
                     spectrumSource, config_.spectralSamples, spectrumALine);
                 const auto copyEnd = std::chrono::steady_clock::now();
 
-                const double hostFrameMs =
-                    std::chrono::duration<double, std::milli>(copyEnd - copyStart).count();
-                intervalHostFrameSumMs_ += hostFrameMs;
-                if (hostFrameMs > intervalHostFrameMaxMs_) {
-                    intervalHostFrameMaxMs_ = hostFrameMs;
-                }
+                diagnostics_.addPreviewHostFrame(
+                    std::chrono::duration<double, std::milli>(copyEnd - copyStart).count());
 
                 previewCallback_(frame);
             }
@@ -539,8 +456,9 @@ void OctSession::run() {
     // parking writes drive a channel nothing else is writing.
     stopper.stopNow();
 
-    // Whatever accumulated since the last full interval. The MCC block is
-    // omitted because the scan has already been stopped.
+    // Whatever accumulated since the last full interval, reported as a
+    // partial interval with its own sample count. The MCC block is omitted
+    // because the scan has already been stopped.
     reportDiagnostics(false);
 
     // --- Capture outcome --------------------------------------------------

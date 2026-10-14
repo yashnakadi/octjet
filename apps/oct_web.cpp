@@ -1,12 +1,14 @@
 // oct_web: web frontend for the OCT engine.
 
 #include "oct/oct_session.hpp"
+#include "oct/oct_web_protocol.hpp"
 #include "oct/oct_web_server.hpp"
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/signal_set.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -30,10 +32,9 @@ namespace {
 constexpr const char* kJetsonLanAddress = "192.168.0.10";
 constexpr const char* kBindAddress = "0.0.0.0";
 
-oct::OctSessionConfig makeSessionConfig() {
+oct::OctSessionConfig defaultSessionConfig() {
     oct::OctSessionConfig config;
     config.calibrationPath = OCT_WEB_CALIBRATION_FILE;
-    
     config.volumesToSave = 0;
     return config;
 }
@@ -82,51 +83,6 @@ std::vector<std::uint8_t> makePreviewPacket(const oct::OctPreviewFrame& frame) {
     return packet;
 }
 
-std::string jsonFixed(double value) {
-    char text[64];
-    std::snprintf(text, sizeof(text), "%.2f", value);
-    return std::string(text);
-}
-
-std::string stateMessage(const char* state) {
-    return std::string("{\"type\":\"state\",\"state\":\"") + state + "\"}";
-}
-
-std::string statsMessage(const oct::OctSessionStats& stats, const char* state) {
-    return std::string("{\"type\":\"stats\",\"state\":\"") + state + "\""
-           ",\"processed\":" + std::to_string(stats.processedFrames) +
-           ",\"missed\":" + std::to_string(stats.droppedFrames) +
-           ",\"meanMs\":" + jsonFixed(stats.processingMeanMs) +
-           ",\"maxMs\":" + jsonFixed(stats.processingMaxMs) +
-           ",\"p95Ms\":" + jsonFixed(stats.processingP95Ms) +
-           ",\"p99Ms\":" + jsonFixed(stats.processingP99Ms) +
-           ",\"previews\":" + std::to_string(stats.previewsGenerated) +
-           ",\"d2hMeanMs\":" + jsonFixed(stats.previewDownloadMeanMs) +
-           ",\"d2hMaxMs\":" + jsonFixed(stats.previewDownloadMaxMs) +
-           ",\"hostMeanMs\":" + jsonFixed(stats.previewHostFrameMeanMs) +
-           ",\"hostMaxMs\":" + jsonFixed(stats.previewHostFrameMaxMs) +
-           "}";
-}
-
-enum class AppState { Idle, Starting, Running, Stopping, Error };
-
-const char* appStateName(AppState state) {
-    switch (state) {
-    case AppState::Idle:
-        return "idle";
-    case AppState::Starting:
-        return "starting";
-    case AppState::Running:
-        return "running";
-    case AppState::Stopping:
-        return "stopping";
-    case AppState::Error:
-        return "error";
-    }
-
-    return "unknown";
-}
-
 } // namespace
 
 int main() {
@@ -136,18 +92,30 @@ int main() {
         oct::OctWebServer server(ioContext, kBindAddress, oct::kDefaultWebPort, OCT_WEB_DEFAULT_ROOT);
         server.start();
 
-        AppState appState = AppState::Idle;
+        oct::OctWebAppState appState = oct::OctWebAppState::Idle;
         std::unique_ptr<oct::OctSession> session;
         std::thread worker;
         bool exitWhenIdle = false;
 
+        // What the form shows. Starts at the engine's defaults and becomes
+        // whatever the operator last started successfully, so a browser that
+        // joins mid-run sees the configuration the run is actually using.
+        oct::OctSessionConfig currentConfig = defaultSessionConfig();
+
         auto publishState = [&server, &appState]() {
-            server.publish(stateMessage(appStateName(appState)));
+            server.publish(oct::webStateMessage(appState));
         };
 
-        auto setState = [&appState, &publishState](AppState state) {
+        auto publishConfig = [&server, &appState, &currentConfig]() {
+            server.publish(oct::webConfigMessage(currentConfig, appState));
+        };
+
+        auto setState = [&appState, &publishState, &publishConfig](oct::OctWebAppState state) {
             appState = state;
             publishState();
+            // The form's enabled state follows the application state, so the
+            // two are published together.
+            publishConfig();
         };
 
         auto onWorkerFinished = [&](bool failed) {
@@ -157,98 +125,124 @@ int main() {
 
             session.reset();
 
-            setState(failed ? AppState::Error : AppState::Idle);
+            setState(failed ? oct::OctWebAppState::Error : oct::OctWebAppState::Idle);
 
             if (exitWhenIdle) {
                 ioContext.stop();
             }
         };
 
-        auto startSession = [&]() {
-            if (appState != AppState::Idle && appState != AppState::Error) {
-                return;
-            }
-
+        auto startSession = [&](const oct::OctSessionConfig& config) {
             if (exitWhenIdle) {
+                server.publish(oct::webErrorMessage("the server is shutting down"));
                 return;
             }
 
             try {
-                session = std::unique_ptr<oct::OctSession>(new oct::OctSession(makeSessionConfig()));
+                session = std::unique_ptr<oct::OctSession>(new oct::OctSession(config));
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "error: %s\n", e.what());
-                setState(AppState::Error);
+                server.publish(oct::webErrorMessage(e.what()));
+                setState(oct::OctWebAppState::Error);
                 return;
             }
 
-            session->setStateCallback([&ioContext, &appState, &publishState](oct::OctSessionState state) {
-                boost::asio::post(ioContext, [&appState, &publishState, state]() {
+            currentConfig = config;
+
+            session->setStateCallback([&ioContext, &appState, &publishState, &publishConfig](
+                    oct::OctSessionState state) {
+                boost::asio::post(ioContext, [&appState, &publishState, &publishConfig, state]() {
                     switch (state) {
                     case oct::OctSessionState::Starting:
-                        appState = AppState::Starting;
+                        appState = oct::OctWebAppState::Starting;
                         break;
                     case oct::OctSessionState::Running:
-                        appState = AppState::Running;
+                        appState = oct::OctWebAppState::Running;
                         break;
                     case oct::OctSessionState::Stopping:
                     case oct::OctSessionState::Writing:
-                        appState = AppState::Stopping;
+                        appState = oct::OctWebAppState::Stopping;
                         break;
                     case oct::OctSessionState::Stopped:
                         return;
                     }
 
                     publishState();
+                    publishConfig();
                 });
             });
 
             session->setStatsCallback([&ioContext, &server, &appState](const oct::OctSessionStats& stats) {
                 boost::asio::post(ioContext, [&server, &appState, stats]() {
-                    server.publish(statsMessage(stats, appStateName(appState)));
+                    server.publish(oct::webStatsMessage(stats, appState));
                 });
             });
 
-            session->setPreviewCallback([&ioContext, &server, previewCallbackCount = std::uint64_t{0}](
-                    oct::OctSession::PreviewFramePtr frame) mutable {
-                    previewCallbackCount++;
-                    if ((previewCallbackCount % 2) != 0) {
-                        return;
-                    }
+            // Every preview the session generates is sent.
+            session->setPreviewCallback([&ioContext, &server](oct::OctSession::PreviewFramePtr frame) {
+                if (!frame) {
+                    return;
+                }
 
-                    if (!frame) {
-                        return;
+                boost::asio::post(ioContext, [&server, frame]() {
+                    std::vector<std::uint8_t> packet = makePreviewPacket(*frame);
+                    if (!packet.empty()) {
+                        server.publishBinary(std::move(packet));
                     }
-
-                    boost::asio::post(ioContext, [&server, frame]() {
-                        std::vector<std::uint8_t> packet = makePreviewPacket(*frame);
-                        if (!packet.empty()) {
-                            server.publishBinary(std::move(packet));
-                        }
-                    });
                 });
+            });
 
-            session->setLogCallback([](oct::OctLogLevel level, const std::string& message) {
+            // The console keeps every line. The browser gets at most one every
+            // kLogPublishInterval: a sustained frame-gap warning can arrive
+            // hundreds of times a second, and text messages are queued rather
+            // than dropped by the socket, so publishing all of them would grow
+            // without bound. The dropped-frame count in the statistics is the
+            // reliable record; this is a convenience.
+            session->setLogCallback([&ioContext, &server,
+                    lastPublish = std::chrono::steady_clock::time_point{}](
+                    oct::OctLogLevel level, const std::string& message) mutable {
                 if (level == oct::OctLogLevel::Warning) {
                     std::fprintf(stderr, "warning: %s\n", message.c_str());
                 } else {
                     std::printf("%s\n", message.c_str());
                     std::fflush(stdout);
                 }
+
+                constexpr std::chrono::milliseconds kLogPublishInterval(250);
+                const std::chrono::steady_clock::time_point now =
+                    std::chrono::steady_clock::now();
+                if (lastPublish != std::chrono::steady_clock::time_point{} &&
+                    now - lastPublish < kLogPublishInterval) {
+                    return;
+                }
+                lastPublish = now;
+
+                boost::asio::post(ioContext, [&server, level, message]() {
+                    server.publish(oct::webLogMessage(level, message));
+                });
             });
 
-            setState(AppState::Starting);
+            setState(oct::OctWebAppState::Starting);
 
             oct::OctSession* const running = session.get();
-            worker = std::thread([running, &ioContext, &onWorkerFinished]() {
+            worker = std::thread([running, &ioContext, &server, &onWorkerFinished]() {
                 bool failed = false;
+                std::string error;
                 try {
                     running->run();
                 } catch (const std::exception& e) {
-                    std::fprintf(stderr, "error: %s\n", e.what());
+                    error = e.what();
                     failed = true;
                 } catch (...) {
-                    std::fprintf(stderr, "error: unknown session failure\n");
+                    error = "unknown session failure";
                     failed = true;
+                }
+
+                if (failed) {
+                    std::fprintf(stderr, "error: %s\n", error.c_str());
+                    boost::asio::post(ioContext, [&server, error]() {
+                        server.publish(oct::webErrorMessage(error));
+                    });
                 }
 
                 // One OCT run ending never stops the web server.
@@ -264,15 +258,52 @@ int main() {
             }
         };
 
-        server.setCommandCallback([&startSession, &stopSession](const std::string& message) {
-            if (message == "{\"command\":\"start\"}") {
-                startSession();
-            } else if (message == "{\"command\":\"stop\"}") {
+        server.setCommandCallback([&](const std::string& message) {
+            oct::WebCommand command;
+
+            try {
+                command = oct::parseWebCommand(message);
+            } catch (const std::exception& e) {
+                server.publish(oct::webErrorMessage(e.what()));
+                return;
+            }
+
+            const std::string rejection = oct::webCommandRejection(command.type, appState);
+            if (!rejection.empty()) {
+                server.publish(oct::webErrorMessage(rejection));
+                return;
+            }
+
+            switch (command.type) {
+            case oct::WebCommandType::Start:
+                startSession(command.config);
+                return;
+
+            case oct::WebCommandType::Stop:
                 stopSession();
+                return;
+
+            case oct::WebCommandType::Save: {
+                const std::string saveRejection = oct::webSaveRejection(session->config());
+                if (!saveRejection.empty()) {
+                    server.publish(oct::webErrorMessage(saveRejection));
+                    return;
+                }
+
+                session->requestSave();
+                server.publish(oct::webLogMessage(oct::OctLogLevel::Info,
+                    "capture armed; recording starts at the next complete volume"));
+                return;
+            }
             }
         });
 
-        server.setConnectCallback([&publishState]() { publishState(); });
+        // A new browser is told the state and handed the current
+        // configuration, so the form is initialized from the server.
+        server.setConnectCallback([&publishState, &publishConfig]() {
+            publishState();
+            publishConfig();
+        });
 
         server.setDisconnectCallback([&session, &stopSession]() {
             if (session) {
@@ -305,8 +336,9 @@ int main() {
         std::printf("Open http://%s:%u\n", kJetsonLanAddress,
             static_cast<unsigned>(oct::kDefaultWebPort));
         std::printf("web root: %s\n", OCT_WEB_DEFAULT_ROOT);
-        std::printf("calibration: %s\n", OCT_WEB_CALIBRATION_FILE);
-        std::printf("idle; press Start in the browser to begin\n");
+        std::printf("default calibration: %s\n", OCT_WEB_CALIBRATION_FILE);
+        std::printf("paths in the form are resolved on this machine, not in the browser\n");
+        std::printf("idle; configure the session in the browser and press Start\n");
         std::fflush(stdout);
 
         ioContext.run();

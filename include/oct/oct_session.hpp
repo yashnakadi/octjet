@@ -24,6 +24,11 @@ namespace oct {
 // The camera A-line rate the engine assumes. It is configured externally.
 constexpr double kDefaultALineRateHz = 250000.0;
 
+// Successfully processed B-scans per diagnostics report. Every complete
+// report covers exactly this many frames, and every timing figure in it is
+// computed from those frames alone.
+constexpr std::uint64_t kDiagnosticsEveryNthFrame = 10'000;
+
 struct OctSessionConfig {
     std::string calibrationPath;
     std::size_t spectralSamples = 2048;
@@ -121,7 +126,13 @@ struct OctSessionStats {
     double runProcessingMeanMs = 0.0;
     double runProcessingMaxMs = 0.0;
 
+    // Frames this report covers. kDiagnosticsEveryNthFrame for a normal
+    // report, fewer for the partial one at shutdown.
     std::uint64_t intervalFrames = 0;
+    // False for the partial final interval, so a reader never mistakes it for
+    // a full kDiagnosticsEveryNthFrame result.
+    bool intervalComplete = false;
+
     double processingMeanMs = 0.0;
     double processingMaxMs = 0.0;
     double processingP95Ms = 0.0;
@@ -160,8 +171,9 @@ struct OctSessionStats {
         return gpuPipelineMeanMs + previewConversionAmortizedMeanMs;
     }
 
-    // Processing capacity implied by the mean worker-thread wall-clock latency.
-    // NOT the camera acquisition rate, and not a display frame rate.
+    // Processing CAPACITY implied by the mean worker-thread wall-clock
+    // latency, in B-scans per second. NOT the camera acquisition rate, and
+    // not a display frame rate.
     double cpuProcessingRateBScansPerSecond() const noexcept {
         return (processingMeanMs > 0.0) ? (1000.0 / processingMeanMs) : 0.0;
     }
@@ -182,6 +194,69 @@ struct OctSessionStats {
 };
 
 double percentileMs(const std::vector<double>& sortedSamples, double fraction);
+
+class DiagnosticsAccumulator {
+private:
+    // Worker-thread wall-clock latency of every processed B-scan in the
+    // interval. Its size is the interval's sample count: the CPU figures and
+    // the GPU stage means are divided by the same number of frames.
+    std::vector<double> processingSamplesMs_;
+
+    double backgroundSumMs_;
+    double spectralPreprocessingSumMs_;
+    double fftSumMs_;
+    double imageFormationSumMs_;
+
+    // Preview conversion has its own count, because only previewed B-scans
+    // run the conversion.
+    double previewConversionSumMs_;
+    std::uint64_t convertedPreviews_;
+
+    std::uint64_t previews_;
+    double previewDownloadSumMs_;
+    double previewDownloadMaxMs_;
+
+    // Host frame preparation happens only when a frontend is listening, so it
+    // is counted separately from the previews themselves.
+    std::uint64_t hostFrames_;
+    double previewHostFrameSumMs_;
+    double previewHostFrameMaxMs_;
+
+public:
+    // Reserves room for a whole interval, so the live loop never reallocates.
+    DiagnosticsAccumulator();
+
+    // One processed B-scan: its wall-clock latency and its GPU stage times.
+    void addFrame(double processingMs, double backgroundMs, double spectralPreprocessingMs,
+        double fftMs, double imageFormationMs);
+
+    // The GPU preview conversion of one previewed B-scan.
+    void addPreviewConversion(double conversionMs);
+
+    // One generated preview and its device-to-host download.
+    void addPreview(double downloadMs);
+
+    // The host-side preview frame built for a frontend.
+    void addPreviewHostFrame(double hostFrameMs);
+
+    std::uint64_t frameCount() const noexcept {
+        return static_cast<std::uint64_t>(processingSamplesMs_.size());
+    }
+    bool empty() const noexcept { return processingSamplesMs_.empty(); }
+    std::uint64_t previews() const noexcept { return previews_; }
+    // Reserved sample room, in frames.
+    std::size_t sampleCapacity() const noexcept { return processingSamplesMs_.capacity(); }
+
+    // Fills every interval field of `stats` from this interval alone, and
+    // marks the interval complete only at exactly kDiagnosticsEveryNthFrame
+    // frames. `elapsedSeconds` is the interval's wall-clock length and is
+    // used only for the achieved preview rate. Whole-run fields are left
+    // alone: they belong to the caller.
+    void summarize(OctSessionStats& stats, double elapsedSeconds);
+
+    // Clears every accumulator while keeping the reserved sample room.
+    void reset() noexcept;
+};
 
 // One live acquisition run.
 // A session runs once. To acquire again, construct a new one.
@@ -216,33 +291,20 @@ private:
     LogCallback logCallback_;
 
     // Diagnostics, owned entirely by the thread running run().
-    std::vector<double> processingSamples_;
+    // Whole-run totals, which no report resets.
     std::uint64_t processedFrames_;
     std::uint64_t droppedFrames_;
     double runProcessingSumMs_;
     double runProcessingMaxMs_;
     std::uint64_t previewsGenerated_;
-    std::uint64_t intervalPreviews_;
-    double intervalPreviewSumMs_;
-    double intervalPreviewMaxMs_;
-    double intervalHostFrameSumMs_;
-    double intervalHostFrameMaxMs_;
 
-    double intervalBackgroundSumMs_;
-    double intervalPreprocessingSumMs_;
-    double intervalFftSumMs_;
-    double intervalImageFormationSumMs_;
-    std::uint64_t intervalTimedFrames_;
-    
-    // Preview conversion has its own count.
-    double intervalPreviewConversionSumMs_;
-    std::uint64_t intervalTimedPreviews_;
+    // The current interval. Reset after every report.
+    DiagnosticsAccumulator diagnostics_;
 
     // Wall-clock start of the current diagnostics interval. Used only to
     // measure the preview rate actually achieved, never to select previews.
     std::chrono::steady_clock::time_point intervalStart_;
 
-    void resetStageTiming();
     void setState(OctSessionState state);
     void log(OctLogLevel level, const std::string& message);
 

@@ -1,31 +1,46 @@
 "use strict";
 
-// Read-only OCT status display.
+// OCT control and status for the browser.
 //
 // The WebSocket endpoint is derived from whatever host served this page, so
 // opening http://192.168.0.10:8080 connects to ws://192.168.0.10:8080/ws with
 // nothing hardcoded.
+//
+// The form's values and limits come from the server, which publishes its own
+// configuration when the browser connects: the defaults are not duplicated
+// here. Every value typed here is re-parsed and re-validated server-side, so
+// the checks below are a convenience, never the authority.
 
 (function () {
     const stateElement = document.getElementById("state");
     const headerStateElement = document.getElementById("headerState");
     const connectionElement = document.getElementById("connection");
+    const messageElement = document.getElementById("message");
     const canvas = document.getElementById("preview");
     const context = canvas.getContext("2d");
     let imageData = null;
 
     const startButton = document.getElementById("start");
     const stopButton = document.getElementById("stop");
+    const saveButton = document.getElementById("save");
 
-    // Counts are shown as-is; everything else is a millisecond duration.
-    const countFields = ["processed", "missed", "previews"];
-    const millisecondFields = [
-        "meanMs", "maxMs", "p95Ms", "p99Ms",
-        "d2hMeanMs", "d2hMaxMs", "hostMeanMs", "hostMaxMs"
-    ];
+    const configInputs = Array.prototype.slice.call(
+        document.querySelectorAll("[data-config]"));
+    const statElements = Array.prototype.slice.call(
+        document.querySelectorAll("[data-stat]"));
+
+    const yStepsInput = document.getElementById("cfg-yStepsPerVolume");
+    const bScansPerYStepInput = document.getElementById("cfg-bScansPerYStep");
+    const volumesToSaveInput = document.getElementById("cfg-volumesToSave");
 
     const reconnectDelayMs = 2000;
     let socket = null;
+    let appState = "disconnected";
+    // Whether the server says the configuration may be edited right now.
+    let configEditable = false;
+    // The volumesToSave the running session was started with, which is what
+    // decides whether Save can do anything.
+    let runVolumesToSave = 0;
 
     function setState(text, className) {
         stateElement.textContent = text;
@@ -35,37 +50,205 @@
         headerStateElement.className = "state " + className;
     }
 
-    function setField(id, text) {
-        const element = document.getElementById(id);
-        if (element !== null) {
-            element.textContent = text;
+    function showMessage(text, kind) {
+        messageElement.textContent = text;
+        messageElement.className = "message " + (kind || "");
+    }
+
+    function clearMessage() {
+        showMessage("", "");
+    }
+
+    // --- Statistics -------------------------------------------------------
+
+    function formatStat(value, unit) {
+        if (unit === "count") {
+            return value.toLocaleString();
         }
+        if (unit === "ms") {
+            return value.toFixed(3) + " ms";
+        }
+        if (unit === "ms-preview") {
+            return value.toFixed(3) + " ms / preview";
+        }
+        if (unit === "ms-bscan") {
+            return value.toFixed(3) + " ms / B-scan";
+        }
+        if (unit === "hz") {
+            return value.toFixed(2) + " Hz";
+        }
+        if (unit === "bscans") {
+            return value.toFixed(1) + " B-scans/s";
+        }
+        return String(value);
     }
 
     function applyStats(message) {
-        countFields.forEach(function (field) {
-            if (typeof message[field] === "number") {
-                setField(field, message[field].toLocaleString());
-            }
-        });
+        statElements.forEach(function (element) {
+            const field = element.dataset.stat;
+            const unit = element.dataset.unit;
+            const value = message[field];
 
-        millisecondFields.forEach(function (field) {
-            if (typeof message[field] === "number") {
-                setField(field, message[field].toFixed(2) + " ms");
+            if (unit === "interval") {
+                // A partial interval is labelled, so its sample count is
+                // never read as a full one.
+                if (typeof value === "boolean") {
+                    element.textContent = value ? "complete" : "partial";
+                    element.className = "stat-value" + (value ? "" : " partial");
+                }
+                return;
+            }
+
+            if (typeof value === "number") {
+                element.textContent = formatStat(value, unit);
             }
         });
     }
 
-    function applyButtons(name) {
+    // --- Configuration ----------------------------------------------------
+
+    function applyConfig(message) {
+        const config = message.config;
+        if (config) {
+            configInputs.forEach(function (input) {
+                const name = input.dataset.config;
+                if (!Object.prototype.hasOwnProperty.call(config, name)) {
+                    return;
+                }
+
+                // While a field has focus the operator is typing in it, so a
+                // republished configuration must not overwrite the entry.
+                if (document.activeElement === input) {
+                    return;
+                }
+
+                input.value = config[name];
+            });
+
+            if (typeof config.volumesToSave === "number") {
+                runVolumesToSave = config.volumesToSave;
+            }
+        }
+
+        // The envelope the engine enforces, so the form's own limit is not a
+        // second copy of the engine's constant.
+        if (message.limits && typeof message.limits.yAmplitudeMaxVolts === "number") {
+            const yAmplitude = document.getElementById("cfg-yAmplitudeVolts");
+            if (yAmplitude !== null) {
+                yAmplitude.max = message.limits.yAmplitudeMaxVolts;
+            }
+        }
+
+        if (typeof message.editable === "boolean") {
+            configEditable = message.editable;
+        }
+
+        applyFormEnabled();
+        applyYStepRule();
+        // Whether Save can do anything depends on the volumesToSave this
+        // message carries, so the buttons are refreshed after it, not before.
+        applyButtons();
+    }
+
+    function applyFormEnabled() {
         const connected = socket !== null && socket.readyState === WebSocket.OPEN;
-        const canStart = connected && (name === "idle" || name === "error");
-        const canStop = connected && (name === "starting" || name === "running");
-        startButton.disabled = !canStart;
-        stopButton.disabled = !canStop;
+        const enabled = connected && configEditable;
+        configInputs.forEach(function (input) {
+            input.disabled = !enabled;
+        });
+
+        if (enabled) {
+            applyYStepRule();
+        }
+    }
+
+    // One Y step is the non-volumetric case, where repeats are meaningless:
+    // the engine refuses anything but 1, so the form does not offer it.
+    function applyYStepRule() {
+        if (yStepsInput === null || bScansPerYStepInput === null) {
+            return;
+        }
+
+        const steps = Number(yStepsInput.value);
+        const singleStep = Number.isFinite(steps) && steps === 1;
+
+        if (singleStep) {
+            bScansPerYStepInput.value = "1";
+            bScansPerYStepInput.disabled = true;
+        } else {
+            bScansPerYStepInput.disabled = yStepsInput.disabled;
+        }
+    }
+
+    // Strict: a blank, non-numeric, non-finite, negative, or fractional value
+    // is refused here rather than sent as something the server has to guess
+    // about. The server re-checks all of it anyway.
+    function readConfig() {
+        const config = {};
+
+        for (let i = 0; i < configInputs.length; i++) {
+            const input = configInputs[i];
+            const name = input.dataset.config;
+            const kind = input.dataset.kind;
+            const label = labelFor(input);
+            const raw = input.value.trim();
+
+            if (kind === "text") {
+                config[name] = raw;
+                continue;
+            }
+
+            if (raw === "") {
+                return { error: label + " is required." };
+            }
+
+            const value = Number(raw);
+            if (!Number.isFinite(value)) {
+                return { error: label + " must be a finite number." };
+            }
+
+            if (kind === "count") {
+                if (value < 0) {
+                    return { error: label + " cannot be negative." };
+                }
+                if (!Number.isInteger(value)) {
+                    return { error: label + " must be a whole number." };
+                }
+            }
+
+            config[name] = value;
+        }
+
+        if (!(config.aLineRateKHz > 0)) {
+            return { error: "A-line rate must be greater than zero." };
+        }
+        if (!(config.previewRateHz > 0)) {
+            return { error: "Preview target must be greater than zero." };
+        }
+
+        return { config: config };
+    }
+
+    function labelFor(input) {
+        const label = document.querySelector("label[for=\"" + input.id + "\"]");
+        return label === null ? input.dataset.config : label.textContent;
+    }
+
+    // --- Buttons and state ------------------------------------------------
+
+    function applyButtons() {
+        const connected = socket !== null && socket.readyState === WebSocket.OPEN;
+        startButton.disabled = !(connected && (appState === "idle" || appState === "error"));
+        stopButton.disabled = !(connected && (appState === "starting" || appState === "running"));
+        saveButton.disabled = !(connected && appState === "running" && runVolumesToSave > 0);
+        saveButton.title = (appState === "running" && runVolumesToSave === 0)
+            ? "This session was started with 0 volumes to save."
+            : "Records the configured volumes, starting at the next complete volume.";
     }
 
     function applyState(name) {
         const labels = {
+            idle: "Idle",
             starting: "Starting",
             running: "Running",
             stopping: "Stopping",
@@ -73,14 +256,18 @@
             error: "Error"
         };
 
+        appState = name;
         setState(labels[name] || name, name);
-        applyButtons(name);
+        applyButtons();
+        applyFormEnabled();
     }
 
     function webSocketUrl() {
         const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
         return protocol + "//" + window.location.host + "/ws";
     }
+
+    // --- Preview ----------------------------------------------------------
 
     const previewHeaderBytes = 12;
 
@@ -126,12 +313,26 @@
         context.putImageData(imageData, 0, 0);
     }
 
-    function sendCommand(command) {
+    // --- Commands ---------------------------------------------------------
+
+    function send(message) {
         if (socket === null || socket.readyState !== WebSocket.OPEN) {
+            return false;
+        }
+
+        socket.send(JSON.stringify(message));
+        return true;
+    }
+
+    function sendStart() {
+        const parsed = readConfig();
+        if (parsed.error) {
+            showMessage(parsed.error, "error");
             return;
         }
 
-        socket.send("{\"command\":\"" + command + "\"}");
+        clearMessage();
+        send({ command: "start", config: parsed.config });
     }
 
     function connect() {
@@ -159,6 +360,11 @@
 
             if (message.type === "state") {
                 applyState(message.state);
+            } else if (message.type === "config") {
+                if (typeof message.state === "string") {
+                    applyState(message.state);
+                }
+                applyConfig(message);
             } else if (message.type === "stats") {
                 // Stats restate the state, so a browser that joins mid-run shows the right status
                 // without waiting for a transition.
@@ -166,6 +372,12 @@
                     applyState(message.state);
                 }
                 applyStats(message);
+            } else if (message.type === "error") {
+                // The server refused something. Nothing was started, and the
+                // form is still usable.
+                showMessage(message.message, "error");
+            } else if (message.type === "log") {
+                showMessage(message.message, message.level === "warning" ? "warning" : "info");
             }
         };
 
@@ -176,18 +388,37 @@
         socket.onclose = function () {
             connectionElement.textContent = "Disconnected from " + window.location.host + "; reconnecting";
             // Losing the browser stops the OCT session server-side.
+            appState = "disconnected";
             startButton.disabled = true;
             stopButton.disabled = true;
+            saveButton.disabled = true;
             if (stateElement.className.indexOf("error") === -1) {
                 setState("Disconnected", "disconnected");
             }
             socket = null;
+            applyFormEnabled();
             window.setTimeout(connect, reconnectDelayMs);
         };
     }
 
-    startButton.addEventListener("click", function () { sendCommand("start"); });
-    stopButton.addEventListener("click", function () { sendCommand("stop"); });
+    startButton.addEventListener("click", sendStart);
+    stopButton.addEventListener("click", function () { send({ command: "stop" }); });
+    saveButton.addEventListener("click", function () { send({ command: "save" }); });
 
+    if (yStepsInput !== null) {
+        yStepsInput.addEventListener("input", applyYStepRule);
+    }
+    if (volumesToSaveInput !== null) {
+        volumesToSaveInput.addEventListener("input", function () {
+            // Only the running session's own value decides whether Save is
+            // usable, so editing the field while idle changes nothing yet.
+            if (appState === "idle" || appState === "error") {
+                runVolumesToSave = Number(volumesToSaveInput.value) || 0;
+                applyButtons();
+            }
+        });
+    }
+
+    applyFormEnabled();
     connect();
 })();

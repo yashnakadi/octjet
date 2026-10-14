@@ -560,20 +560,23 @@ void OctMainWindow::onPreviewReady() {
 void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
     processingLabel_->setText(QStringLiteral(
         "Processing:\n"
-        "  frames: %1\n"
-        "  missed: %2\n"
-        "  processing mean: %3 ms\n"
-        "  CPU processing rate: %4 B-scans/s\n"
-        "  GPU processing: %5 ms\n"
-        "  GPU processing rate: %6 B-scans/s\n"
-        "    background: %7 ms\n"
-        "    preprocessing: %8 ms\n"
-        "    FFT: %9 ms\n"
-        "    image formation: %10 ms\n"
-        "    conversion amortized: %11 ms / B-scan\n"
-        "  max:  %12 ms\n"
-        "  p95:  %13 ms\n"
-        "  p99:  %14 ms")
+        "  interval: %1 frames (%2)\n"
+        "  frames: %3\n"
+        "  missed: %4\n"
+        "  processing mean: %5 ms\n"
+        "  CPU capacity: %6 B-scans/s\n"
+        "  GPU processing: %7 ms\n"
+        "  GPU capacity: %8 B-scans/s\n"
+        "    background: %9 ms\n"
+        "    preprocessing: %10 ms\n"
+        "    FFT: %11 ms\n"
+        "    image formation: %12 ms\n"
+        "    conversion amortized: %13 ms / B-scan\n"
+        "  max:  %14 ms\n"
+        "  p95:  %15 ms\n"
+        "  p99:  %16 ms")
+        .arg(stats.intervalFrames)
+        .arg(stats.intervalComplete ? QStringLiteral("complete") : QStringLiteral("partial"))
         .arg(stats.processedFrames)
         .arg(stats.droppedFrames)
         .arg(stats.processingMeanMs, 0, 'f', 3)
@@ -585,29 +588,30 @@ void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
         .arg(stats.fftMeanMs, 0, 'f', 3)
         .arg(stats.imageFormationMeanMs, 0, 'f', 3)
         .arg(stats.previewConversionAmortizedMeanMs, 0, 'f', 3)
-        .arg(stats.processingMaxMs, 0, 'f', 2)
-        .arg(stats.processingP95Ms, 0, 'f', 2)
-        .arg(stats.processingP99Ms, 0, 'f', 2));
+        .arg(stats.processingMaxMs, 0, 'f', 3)
+        .arg(stats.processingP95Ms, 0, 'f', 3)
+        .arg(stats.processingP99Ms, 0, 'f', 3));
 
     previewLabel_->setText(QStringLiteral(
         "Preview:\n"
         "  B-scan rate: %1 Hz\n"
         "  target rate: %2 Hz\n"
         "  actual rate: %3 Hz\n"
-        "  generated: %4\n"
-        "  displayed: %5\n"
-        "  replaced: %6\n"
-        "  conversion mean: %7 ms / preview\n"
-        "  D2H mean: %8 ms / preview\n"
-        "  host prep mean: %9 ms")
+        "  generated: %4 (%5 this interval)\n"
+        "  displayed: %6\n"
+        "  replaced: %7\n"
+        "  conversion mean: %8 ms / preview\n"
+        "  D2H mean: %9 ms / preview\n"
+        "  host prep mean: %10 ms")
         .arg(stats.nominalBScanRateHz, 0, 'f', 1)
         .arg(stats.previewTargetRateHz, 0, 'f', 1)
         .arg(stats.previewRateHz, 0, 'f', 1)
         .arg(stats.previewsGenerated)
+        .arg(stats.intervalPreviews)
         .arg(previewsDisplayed_)
         .arg(previewsReplaced_)
         .arg(stats.previewConversionMeanMs, 0, 'f', 3)
-        .arg(stats.previewDownloadMeanMs, 0, 'f', 2)
+        .arg(stats.previewDownloadMeanMs, 0, 'f', 3)
         .arg(stats.previewHostFrameMeanMs, 0, 'f', 3));
 }
 

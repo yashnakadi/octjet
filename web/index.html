@@ -18,14 +18,145 @@
 
         <main class="main-layout">
 
-            <section class="preview-panel">
-                <h2>B-scan Preview</h2>
-                <div class="canvas-frame">
-                    <!-- Internal resolution comes from each incoming packet;
-                         CSS only scales how it is displayed. -->
-                    <canvas id="preview" width="16" height="16"></canvas>
+            <div class="left-column">
+
+                <section class="preview-panel">
+                    <h2>B-scan Preview</h2>
+                    <div class="canvas-frame">
+                        <!-- Internal resolution comes from each incoming packet;
+                             CSS only scales how it is displayed. -->
+                        <canvas id="preview" width="16" height="16"></canvas>
+                    </div>
+                </section>
+
+                <!-- Every timing figure below is one diagnostics interval's,
+                     computed from that interval's frames alone. -->
+                <div class="diagnostics-grid">
+
+                    <section class="panel-section">
+                        <h2>Interval</h2>
+                        <div class="stat-row">
+                            <span class="stat-label">Frames in report</span>
+                            <span class="stat-value" data-stat="intervalFrames" data-unit="count">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Report</span>
+                            <span class="stat-value" data-stat="intervalComplete" data-unit="interval">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Processed, whole run</span>
+                            <span class="stat-value" data-stat="processed" data-unit="count">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Dropped / missed</span>
+                            <span class="stat-value" data-stat="missed" data-unit="count">&ndash;</span>
+                        </div>
+                    </section>
+
+                    <section class="panel-section">
+                        <h2>CPU / wall clock</h2>
+                        <div class="stat-row">
+                            <span class="stat-label">Mean</span>
+                            <span class="stat-value" data-stat="meanMs" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Processing capacity</span>
+                            <span class="stat-value" data-stat="cpuCapacityBScansPerSecond" data-unit="bscans">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Maximum</span>
+                            <span class="stat-value" data-stat="maxMs" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">P95</span>
+                            <span class="stat-value" data-stat="p95Ms" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">P99</span>
+                            <span class="stat-value" data-stat="p99Ms" data-unit="ms">&ndash;</span>
+                        </div>
+                        <p class="hint">A capacity implied by the measured mean latency, not the
+                            camera acquisition rate and not the display rate.</p>
+                    </section>
+
+                    <section class="panel-section">
+                        <h2>GPU</h2>
+                        <div class="stat-row">
+                            <span class="stat-label">Total GPU mean</span>
+                            <span class="stat-value" data-stat="gpuMeanMs" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Processing capacity</span>
+                            <span class="stat-value" data-stat="gpuCapacityBScansPerSecond" data-unit="bscans">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Background subtraction</span>
+                            <span class="stat-value" data-stat="backgroundMeanMs" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Spectral preprocessing</span>
+                            <span class="stat-value" data-stat="preprocessingMeanMs" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">FFT</span>
+                            <span class="stat-value" data-stat="fftMeanMs" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Image formation</span>
+                            <span class="stat-value" data-stat="imageFormationMeanMs" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Preview conversion</span>
+                            <span class="stat-value" data-stat="conversionMeanMs" data-unit="ms-preview">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Conversion amortized</span>
+                            <span class="stat-value" data-stat="conversionAmortizedMeanMs" data-unit="ms-bscan">&ndash;</span>
+                        </div>
+                    </section>
+
+                    <section class="panel-section">
+                        <h2>Preview</h2>
+                        <div class="stat-row">
+                            <span class="stat-label">Nominal B-scan rate</span>
+                            <span class="stat-value" data-stat="bScanRateHz" data-unit="hz">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Target rate</span>
+                            <span class="stat-value" data-stat="previewTargetRateHz" data-unit="hz">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Actual rate</span>
+                            <span class="stat-value" data-stat="previewRateHz" data-unit="hz">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Generated, whole run</span>
+                            <span class="stat-value" data-stat="previews" data-unit="count">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">This interval</span>
+                            <span class="stat-value" data-stat="intervalPreviews" data-unit="count">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Device to host, mean</span>
+                            <span class="stat-value" data-stat="d2hMeanMs" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Device to host, max</span>
+                            <span class="stat-value" data-stat="d2hMaxMs" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Host frame, mean</span>
+                            <span class="stat-value" data-stat="hostMeanMs" data-unit="ms">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">Host frame, max</span>
+                            <span class="stat-value" data-stat="hostMaxMs" data-unit="ms">&ndash;</span>
+                        </div>
+                    </section>
+
                 </div>
-            </section>
+            </div>
 
             <aside class="control-panel">
 
@@ -38,59 +169,139 @@
                     <div class="controls">
                         <button id="start" type="button" class="button button-start" disabled>Start</button>
                         <button id="stop" type="button" class="button button-stop" disabled>Stop</button>
+                        <button id="save" type="button" class="button button-save" disabled>Save</button>
                     </div>
+                    <p id="message" class="message"></p>
                 </section>
 
                 <section class="panel-section">
-                    <h2>Processing</h2>
-                    <div class="stat-row">
-                        <span class="stat-label">Processed</span>
-                        <span class="stat-value" id="processed">&ndash;</span>
-                    </div>
-                    <div class="stat-row">
-                        <span class="stat-label">Missed</span>
-                        <span class="stat-value" id="missed">&ndash;</span>
-                    </div>
-                    <div class="stat-row">
-                        <span class="stat-label">Mean</span>
-                        <span class="stat-value" id="meanMs">&ndash;</span>
-                    </div>
-                    <div class="stat-row">
-                        <span class="stat-label">Max</span>
-                        <span class="stat-value" id="maxMs">&ndash;</span>
-                    </div>
-                    <div class="stat-row">
-                        <span class="stat-label">P95</span>
-                        <span class="stat-value" id="p95Ms">&ndash;</span>
-                    </div>
-                    <div class="stat-row">
-                        <span class="stat-label">P99</span>
-                        <span class="stat-value" id="p99Ms">&ndash;</span>
-                    </div>
-                </section>
+                    <h2>Configuration</h2>
+                    <!-- Values are initialized from the server, which sends its
+                         own defaults when the browser connects. -->
+                    <form id="configForm" class="config-form" autocomplete="off">
 
-                <section class="panel-section">
-                    <h2>Preview</h2>
-                    <div class="stat-row">
-                        <span class="stat-label">Generated</span>
-                        <span class="stat-value" id="previews">&ndash;</span>
-                    </div>
-                    <div class="stat-row">
-                        <span class="stat-label">D2H Mean</span>
-                        <span class="stat-value" id="d2hMeanMs">&ndash;</span>
-                    </div>
-                    <div class="stat-row">
-                        <span class="stat-label">D2H Max</span>
-                        <span class="stat-value" id="d2hMaxMs">&ndash;</span>
-                    </div>
-                    <div class="stat-row">
-                        <span class="stat-label">Host Mean</span>
-                        <span class="stat-value" id="hostMeanMs">&ndash;</span>
-                    </div>
-                    <div class="stat-row">
-                        <span class="stat-label">Host Max</span>
-                        <span class="stat-value" id="hostMaxMs">&ndash;</span>
-                    </div>
+                        <div class="field">
+                            <label for="cfg-calibrationPath">Calibration file</label>
+                            <input id="cfg-calibrationPath" type="text" data-config="calibrationPath"
+                                   data-kind="text" spellcheck="false">
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-spectralSamples">Spectral samples</label>
+                            <input id="cfg-spectralSamples" type="number" min="2" step="2"
+                                   data-config="spectralSamples" data-kind="count">
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-activeLines">Active A-lines</label>
+                            <input id="cfg-activeLines" type="number" min="2" step="1"
+                                   data-config="activeLines" data-kind="count">
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-aLineRateKHz">A-line rate (kHz)</label>
+                            <input id="cfg-aLineRateKHz" type="number" min="0.001" step="any"
+                                   data-config="aLineRateKHz" data-kind="number">
+                            <p class="hint">Describes the camera rate already configured externally
+                                with BitFlow SimpleCom (<code>w tper</code> / <code>w tint</code>).
+                                This field does not program the camera; it only tells the engine
+                                what to derive the B-scan rate from.</p>
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-leadInSamples">Lead-in samples</label>
+                            <input id="cfg-leadInSamples" type="number" min="0" step="1"
+                                   data-config="leadInSamples" data-kind="count">
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-flybackSamples">Flyback samples</label>
+                            <input id="cfg-flybackSamples" type="number" min="1" step="1"
+                                   data-config="flybackSamples" data-kind="count">
+                        </div>
+
+                        <div class="field-pair">
+                            <div class="field">
+                                <label for="cfg-c2">C2</label>
+                                <input id="cfg-c2" type="number" step="any" data-config="c2" data-kind="number">
+                            </div>
+                            <div class="field">
+                                <label for="cfg-c3">C3</label>
+                                <input id="cfg-c3" type="number" step="any" data-config="c3" data-kind="number">
+                            </div>
+                        </div>
+
+                        <div class="field-pair">
+                            <div class="field">
+                                <label for="cfg-xMinVolts">X min (V)</label>
+                                <input id="cfg-xMinVolts" type="number" step="any"
+                                       data-config="xMinVolts" data-kind="number">
+                            </div>
+                            <div class="field">
+                                <label for="cfg-xMaxVolts">X max (V)</label>
+                                <input id="cfg-xMaxVolts" type="number" step="any"
+                                       data-config="xMaxVolts" data-kind="number">
+                            </div>
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-xOffsetVolts">X offset (V)</label>
+                            <input id="cfg-xOffsetVolts" type="number" step="any"
+                                   data-config="xOffsetVolts" data-kind="number">
+                            <p class="hint">Added to every commanded X voltage. Translates the scan
+                                centre without changing its span.</p>
+                        </div>
+
+                        <div class="field-pair">
+                            <div class="field">
+                                <label for="cfg-yAmplitudeVolts">Y amplitude (V)</label>
+                                <input id="cfg-yAmplitudeVolts" type="number" min="0" max="2" step="any"
+                                       data-config="yAmplitudeVolts" data-kind="number">
+                            </div>
+                            <div class="field">
+                                <label for="cfg-yOffsetVolts">Y offset (V)</label>
+                                <input id="cfg-yOffsetVolts" type="number" step="any"
+                                       data-config="yOffsetVolts" data-kind="number">
+                            </div>
+                        </div>
+
+                        <div class="field-pair">
+                            <div class="field">
+                                <label for="cfg-yStepsPerVolume">Y steps / volume</label>
+                                <input id="cfg-yStepsPerVolume" type="number" min="1" step="1"
+                                       data-config="yStepsPerVolume" data-kind="count">
+                            </div>
+                            <div class="field">
+                                <label for="cfg-bScansPerYStep">B-scans / Y step</label>
+                                <input id="cfg-bScansPerYStep" type="number" min="1" step="1"
+                                       data-config="bScansPerYStep" data-kind="count">
+                            </div>
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-previewRateHz">Preview target (Hz)</label>
+                            <input id="cfg-previewRateHz" type="number" min="0.001" step="any"
+                                   data-config="previewRateHz" data-kind="number">
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-volumesToSave">Volumes to save</label>
+                            <input id="cfg-volumesToSave" type="number" min="0" step="1"
+                                   data-config="volumesToSave" data-kind="count">
+                            <p class="hint">0 disables raw capture, and Save stays unavailable
+                                for the run.</p>
+                        </div>
+
+                        <div class="field">
+                            <label for="cfg-outputDirectory">Output directory</label>
+                            <input id="cfg-outputDirectory" type="text" data-config="outputDirectory"
+                                   data-kind="text" spellcheck="false">
+                            <p class="hint">The calibration file and this directory are paths on the
+                                machine running the engine, not on this computer. The directory must
+                                already exist when volumes are saved.</p>
+                        </div>
+
+                    </form>
                 </section>
 
             </aside>

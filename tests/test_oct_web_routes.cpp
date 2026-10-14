@@ -3,6 +3,9 @@
 #include "oct/oct_web_routes.hpp"
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 
 namespace {
@@ -106,6 +109,123 @@ void testFileNamesAreBare() {
     }
 }
 
+#ifdef OCT_WEB_SOURCE_ROOT
+// The route table and the files on disk have to agree: a target that routes
+// to a missing file is a 404 in the browser, and a file nothing routes to is
+// unreachable. The build points this at the source web/ directory, which is
+// what gets copied next to the executable.
+std::string readFile(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    std::ostringstream contents;
+    contents << file.rdbuf();
+    return contents.str();
+}
+
+void testStaticAssetsExist() {
+    const std::filesystem::path root(OCT_WEB_SOURCE_ROOT);
+    CHECK(std::filesystem::is_directory(root));
+
+    const char* const targets[] = {"/", "/index.html", "/app.js", "/style.css"};
+    for (const char* target : targets) {
+        const std::filesystem::path file = root / oct::webResourceFileName(target);
+        if (!std::filesystem::is_regular_file(file)) {
+            std::printf("FAIL %s:%d: '%s' routes to the missing file %s\n", __FILE__, __LINE__,
+                target, file.string().c_str());
+            ++g_failures;
+            continue;
+        }
+        CHECK(std::filesystem::file_size(file) > 0);
+    }
+
+    // Nothing in the web root is left unroutable.
+    for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(root)) {
+        if (!entry.is_regular_file()) {
+            continue;
+        }
+        const std::string name = entry.path().filename().string();
+        if (!oct::isKnownWebResource("/" + name)) {
+            std::printf("FAIL %s:%d: web/%s is not in the route table\n", __FILE__, __LINE__,
+                name.c_str());
+            ++g_failures;
+        }
+    }
+}
+
+// The page's own references have to match the routes, and the frontend has to
+// carry the controls the protocol expects.
+void testIndexReferencesItsAssets() {
+    const std::filesystem::path root(OCT_WEB_SOURCE_ROOT);
+    const std::string index = readFile(root / "index.html");
+    const std::string script = readFile(root / "app.js");
+
+    CHECK(index.find("/style.css") != std::string::npos);
+    CHECK(index.find("/app.js") != std::string::npos);
+    CHECK(index.find("id=\"preview\"") != std::string::npos);
+
+    // Session controls, including Save, which only exists because the browser
+    // can configure the capture.
+    CHECK(index.find("id=\"start\"") != std::string::npos);
+    CHECK(index.find("id=\"stop\"") != std::string::npos);
+    CHECK(index.find("id=\"save\"") != std::string::npos);
+    CHECK(index.find("id=\"message\"") != std::string::npos);
+
+    // Every configuration field the start command requires has an input, and
+    // the A-line rate field says what it does not do.
+    const char* const configFields[] = {
+        "calibrationPath", "spectralSamples", "activeLines", "aLineRateKHz",
+        "leadInSamples", "flybackSamples", "c2", "c3", "xMinVolts", "xMaxVolts",
+        "xOffsetVolts", "yAmplitudeVolts", "yOffsetVolts", "yStepsPerVolume",
+        "bScansPerYStep", "previewRateHz", "volumesToSave", "outputDirectory",
+    };
+    for (const char* field : configFields) {
+        const std::string attribute = std::string("data-config=\"") + field + "\"";
+        if (index.find(attribute) == std::string::npos) {
+            std::printf("FAIL %s:%d: index.html has no input for %s\n", __FILE__, __LINE__, field);
+            ++g_failures;
+        }
+    }
+
+    CHECK(index.find("does not program the camera") != std::string::npos);
+    CHECK(index.find("not on this computer") != std::string::npos);
+    // The Y amplitude field carries the tested envelope as its own limit.
+    CHECK(index.find("max=\"2\"") != std::string::npos);
+
+    // Every statistic the server publishes has somewhere to go.
+    const char* const statFields[] = {
+        "intervalFrames", "intervalComplete", "processed", "missed",
+        "meanMs", "cpuCapacityBScansPerSecond", "maxMs", "p95Ms", "p99Ms",
+        "gpuMeanMs", "gpuCapacityBScansPerSecond", "backgroundMeanMs",
+        "preprocessingMeanMs", "fftMeanMs", "imageFormationMeanMs",
+        "conversionMeanMs", "conversionAmortizedMeanMs",
+        "bScanRateHz", "previewTargetRateHz", "previewRateHz", "previews",
+        "intervalPreviews", "d2hMeanMs", "d2hMaxMs", "hostMeanMs", "hostMaxMs",
+    };
+    for (const char* field : statFields) {
+        const std::string attribute = std::string("data-stat=\"") + field + "\"";
+        if (index.find(attribute) == std::string::npos) {
+            std::printf("FAIL %s:%d: index.html does not display %s\n", __FILE__, __LINE__, field);
+            ++g_failures;
+        }
+    }
+
+    // A capacity is never labelled as an acquisition or display rate.
+    CHECK(index.find("Processing capacity") != std::string::npos);
+    CHECK(index.find("acquisition rate") != std::string::npos);   // in the explanatory hint
+
+    // The script sends structured commands and handles the message types the
+    // server publishes.
+    CHECK(script.find("command: \"start\"") != std::string::npos);
+    CHECK(script.find("command: \"stop\"") != std::string::npos);
+    CHECK(script.find("command: \"save\"") != std::string::npos);
+    CHECK(script.find("JSON.stringify") != std::string::npos);
+    CHECK(script.find("\"config\"") != std::string::npos);
+    CHECK(script.find("\"error\"") != std::string::npos);
+    CHECK(script.find("\"stats\"") != std::string::npos);
+    CHECK(script.find("\"state\"") != std::string::npos);
+    CHECK(script.find("\"log\"") != std::string::npos);
+}
+#endif
+
 void testWebSocketTarget() {
     CHECK(std::string(oct::kWebSocketTarget) == "/ws");
 }
@@ -119,6 +239,10 @@ int main() {
     testPathTraversalRejected();
     testFileNamesAreBare();
     testWebSocketTarget();
+#ifdef OCT_WEB_SOURCE_ROOT
+    testStaticAssetsExist();
+    testIndexReferencesItsAssets();
+#endif
 
     if (g_failures != 0) {
         std::printf("%d check(s) failed\n", g_failures);

@@ -59,7 +59,7 @@ body {
     display: grid;
     /* minmax(0, 1fr) stops the canvas from forcing the column, and so the
        page, wider than the viewport. */
-    grid-template-columns: minmax(0, 1fr) 320px;
+    grid-template-columns: minmax(0, 1fr) 360px;
     gap: 16px;
     padding: 16px;
     background: var(--page);
@@ -86,6 +86,22 @@ body {
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--text-muted);
+}
+
+/* The preview and its diagnostics share the wide column. */
+.left-column {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+}
+
+.diagnostics-grid {
+    display: grid;
+    /* Two columns on a desktop, one on a narrow window, without a media
+       query per breakpoint. */
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 16px;
 }
 
 /* --- Preview ---------------------------------------------------------- */
@@ -175,13 +191,101 @@ body {
 .state.stopped::before,
 .state.disconnected::before { background: #9ca3af; }
 
+/* A partial interval is worth noticing: it is not a full report. */
+.stat-value.partial {
+    color: #b45309;
+}
+
+/* --- Configuration form ----------------------------------------------- */
+
+.config-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+}
+
+/* Two short numeric fields side by side, so the form stays scannable. */
+.field-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+}
+
+.field label {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.field input {
+    min-width: 0;
+    min-height: 32px;
+    padding: 0 8px;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+}
+
+.field input:disabled {
+    color: var(--text-muted);
+    background: #f3f4f6;
+    border-color: var(--border-soft);
+}
+
+.hint {
+    margin: 2px 0 0;
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--text-muted);
+}
+
+.hint code {
+    font-size: 11px;
+}
+
+/* --- Messages --------------------------------------------------------- */
+
+.message {
+    margin: 10px 0 0;
+    font-size: 12px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    color: var(--text-muted);
+}
+
+.message:empty {
+    margin: 0;
+}
+
+.message.error {
+    color: #b91c1c;
+}
+
+.message.warning {
+    color: #b45309;
+}
+
 /* --- Buttons ---------------------------------------------------------- */
 
 .controls {
     display: grid;
+    /* Start and Stop on one row, Save beneath them. */
     grid-template-columns: 1fr 1fr;
     gap: 8px;
     margin-top: 12px;
+}
+
+.button-save {
+    grid-column: 1 / -1;
 }
 
 .button {
@@ -249,6 +353,17 @@ body {
 
     .button {
         min-height: 48px;
+    }
+
+    .diagnostics-grid {
+        grid-template-columns: 1fr;
+        gap: 12px;
+    }
+
+    .field input {
+        /* 16px keeps iOS Safari from zooming on focus. */
+        min-height: 40px;
+        font-size: 16px;
     }
 
     .app-header h1 {
