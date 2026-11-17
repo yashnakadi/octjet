@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -75,9 +76,28 @@ public:
 
     // The normal path, where a failure is worth reporting.
     void stopNow() {
+        std::exception_ptr firstFailure;
+
+        try {
+            source_.stop();
+        } catch (...) {
+            firstFailure = std::current_exception();
+        }
+
+        // Parking is still attempted when acquisition shutdown reports
+        // an error. This is especially important for unattended runs.
+        try {
+            scanController_.stopScanAndPark();
+        } catch (...) {
+            if (!firstFailure) {
+                firstFailure = std::current_exception();
+            }
+        }
+
         alreadyStopped_ = true;
-        source_.stop();
-        scanController_.stopScanAndPark();
+        if (firstFailure) {
+            std::rethrow_exception(firstFailure);
+        }
     }
 };
 
@@ -97,6 +117,7 @@ OctSession::OctSession(const OctSessionConfig& config)
     droppedFrames_(0),
     runProcessingSumMs_(0.0),
     runProcessingMaxMs_(0.0),
+    runDeadlineMisses_(0),
     previewsGenerated_(0),
     diagnostics_(),
     intervalStart_() {
@@ -273,10 +294,12 @@ void OctSession::run() {
     // `complete` reports are the ones triggered every
     // kDiagnosticsEveryNthFrame frames; the one at shutdown covers whatever
     // has accumulated since and says so through stats.intervalComplete.
-    auto reportDiagnostics = [&](bool includeMcc) {
-        // The interval is closed before any sorting or reporting work, so the
-        // measured preview rate covers acquisition only.
-        const std::chrono::steady_clock::time_point intervalEnd = std::chrono::steady_clock::now();
+    auto reportDiagnostics = [&](bool includeMcc,
+                                 std::chrono::steady_clock::time_point intervalEnd) {
+        // The caller closes the interval before sorting, reporting, or
+        // hardware shutdown. This keeps achieved acquisition rate free of
+        // shutdown time while normal reporting overhead remains part of the
+        // following interval's sustained wall-clock rate.
         const double intervalSeconds = std::chrono::duration<double>(intervalEnd - intervalStart_).count();
 
         if (statsCallback_ && !diagnostics_.empty()) {
@@ -289,8 +312,10 @@ void OctSession::run() {
                 ? 0.0
                 : runProcessingSumMs_ / static_cast<double>(processedFrames_);
             stats.runProcessingMaxMs = runProcessingMaxMs_;
+            stats.runDeadlineMisses = runDeadlineMisses_;
             stats.previewsGenerated = previewsGenerated_;
             stats.nominalBScanRateHz = nominalBScanRateHz_;
+            stats.deadlineMs = 1000.0 / nominalBScanRateHz_;
             stats.previewTargetRateHz = config_.previewRateHz;
 
             // Everything else comes from this interval's samples alone.
@@ -369,7 +394,11 @@ void OctSession::run() {
         // Decided before processing, and asked exactly once per acquired
         // B-scan: this frame either is a preview frame or is not. No clock is
         // read, so CPU jitter cannot move the selection.
-        const bool generatePreview = previewScheduler.due();
+        // A frontend that does not install a preview callback is genuinely
+        // display-free: it does not run preview conversion or download a
+        // preview. GUI and web frontends install the callback before run(),
+        // so their existing scheduling and behavior are unchanged.
+        const bool generatePreview = previewCallback_ && previewScheduler.due();
 
         // The reconstructed window: activeLines rows starting after the
         // lead-in. Raw capture saves exactly these rows, so it is derived
@@ -400,6 +429,10 @@ void OctSession::run() {
 
         const auto processingStart = std::chrono::steady_clock::now();
         pipeline.processToDevice(activeFrame, generatePreview);
+        // processToDevice synchronizes the GPU. Capture reconstruction
+        // completion before any optional preview download so end-to-end means
+        // frame-ready to reconstructed B-scan, independent of the frontend.
+        const auto reconstructionEnd = std::chrono::steady_clock::now();
 
         double previewDownloadMs = 0.0;
         if (generatePreview) {
@@ -414,8 +447,15 @@ void OctSession::run() {
         const auto processingEnd = std::chrono::steady_clock::now();
         const double processingMs =
             std::chrono::duration<double, std::milli>(processingEnd - processingStart).count();
+        const double endToEndMs = std::chrono::duration<double, std::milli>(
+            reconstructionEnd - acquired.frameReadyAt).count();
+        const double deadlineMs = 1000.0 / nominalBScanRateHz_;
+        const bool deadlineMiss = endToEndMs > deadlineMs;
 
         processedFrames_++;
+        if (deadlineMiss) {
+            runDeadlineMisses_++;
+        }
 
         runProcessingSumMs_ += processingMs;
         if (processingMs > runProcessingMaxMs_) {
@@ -426,7 +466,8 @@ void OctSession::run() {
         // the interval together, so every mean in a report divides by the
         // same frame count.
         const OctPipelineTiming& timing = pipeline.lastTiming();
-        diagnostics_.addFrame(processingMs, timing.backgroundMs, timing.spectralPreprocessingMs,
+        diagnostics_.addFrame(processingMs, acquired.stagingMs, acquired.uploadMs,
+            endToEndMs, deadlineMiss, timing.backgroundMs, timing.spectralPreprocessingMs,
             timing.fftMs, timing.imageFormationMs);
 
         if (timing.previewGenerated) {
@@ -453,12 +494,10 @@ void OctSession::run() {
 
                 previewCallback_(frame);
             }
-            // With no callback installed nothing more happens; the frame was
-            // still converted and downloaded.
         }
 
         if ((processedFrames_ % kDiagnosticsEveryNthFrame) == 0) {
-            reportDiagnostics(true);
+            reportDiagnostics(true, std::chrono::steady_clock::now());
         }
 
         if (capture) {
@@ -472,6 +511,8 @@ void OctSession::run() {
     }
 
     // --- Shutdown ---------------------------------------------------------
+    const std::chrono::steady_clock::time_point measurementEnd =
+        std::chrono::steady_clock::now();
     setState(OctSessionState::Stopping);
 
     // Pin 50 is forced LOW by source.stop() before the MCC AO stream is
@@ -482,7 +523,7 @@ void OctSession::run() {
     // Whatever accumulated since the last full interval, reported as a
     // partial interval with its own sample count. The MCC block is omitted
     // because the scan has already been stopped.
-    reportDiagnostics(false);
+    reportDiagnostics(false, measurementEnd);
 
     // --- Capture outcome --------------------------------------------------
     if (!capture) {

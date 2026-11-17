@@ -6,8 +6,28 @@
 
 namespace oct {
 
+namespace {
+
+void summarizeLatency(std::vector<double>& samples, double& meanMs, double& maxMs,
+    double& p95Ms, double& p99Ms) {
+    std::sort(samples.begin(), samples.end());
+
+    double sumMs = 0.0;
+    for (const double sampleMs : samples) {
+        sumMs += sampleMs;
+    }
+
+    meanMs = sumMs / static_cast<double>(samples.size());
+    maxMs = samples.back();
+    p95Ms = percentileMs(samples, 0.95);
+    p99Ms = percentileMs(samples, 0.99);
+}
+
+} // namespace
+
 DiagnosticsAccumulator::DiagnosticsAccumulator()
-    : backgroundSumMs_(0.0),
+    : deadlineMisses_(0),
+    backgroundSumMs_(0.0),
     spectralPreprocessingSumMs_(0.0),
     fftSumMs_(0.0),
     imageFormationSumMs_(0.0),
@@ -22,11 +42,21 @@ DiagnosticsAccumulator::DiagnosticsAccumulator()
     // One whole interval, reserved once, so push_back in the live loop never
     // allocates.
     processingSamplesMs_.reserve(static_cast<std::size_t>(kDiagnosticsEveryNthFrame));
+    stagingSamplesMs_.reserve(static_cast<std::size_t>(kDiagnosticsEveryNthFrame));
+    uploadSamplesMs_.reserve(static_cast<std::size_t>(kDiagnosticsEveryNthFrame));
+    endToEndSamplesMs_.reserve(static_cast<std::size_t>(kDiagnosticsEveryNthFrame));
 }
 
-void DiagnosticsAccumulator::addFrame(double processingMs, double backgroundMs,
+void DiagnosticsAccumulator::addFrame(double processingMs, double stagingMs, double uploadMs,
+    double endToEndMs, bool deadlineMiss, double backgroundMs,
     double spectralPreprocessingMs, double fftMs, double imageFormationMs) {
     processingSamplesMs_.push_back(processingMs);
+    stagingSamplesMs_.push_back(stagingMs);
+    uploadSamplesMs_.push_back(uploadMs);
+    endToEndSamplesMs_.push_back(endToEndMs);
+    if (deadlineMiss) {
+        deadlineMisses_++;
+    }
     backgroundSumMs_ += backgroundMs;
     spectralPreprocessingSumMs_ += spectralPreprocessingMs;
     fftSumMs_ += fftMs;
@@ -60,22 +90,24 @@ void DiagnosticsAccumulator::summarize(OctSessionStats& stats, double elapsedSec
     stats.intervalFrames = frames;
     // Exactly a full interval, never "about" one.
     stats.intervalComplete = (frames == kDiagnosticsEveryNthFrame);
+    stats.intervalDeadlineMisses = deadlineMisses_;
+    stats.achievedBScanRateHz = (frames > 0 && elapsedSeconds > 0.0)
+        ? static_cast<double>(frames) / elapsedSeconds
+        : 0.0;
 
     if (frames > 0) {
-        // Sorted in place for the percentiles; the sum is order independent.
-        std::sort(processingSamplesMs_.begin(), processingSamplesMs_.end());
-
-        double sumMs = 0.0;
-        for (std::size_t i = 0; i < processingSamplesMs_.size(); i++) {
-            sumMs += processingSamplesMs_[i];
-        }
-
         const double frameCountAsDouble = static_cast<double>(frames);
 
-        stats.processingMeanMs = sumMs / frameCountAsDouble;
-        stats.processingMaxMs = processingSamplesMs_.back();
-        stats.processingP95Ms = percentileMs(processingSamplesMs_, 0.95);
-        stats.processingP99Ms = percentileMs(processingSamplesMs_, 0.99);
+        // Sorted in place for the percentiles; all four vectors contain the
+        // same frames and are reset together after this report.
+        summarizeLatency(processingSamplesMs_, stats.processingMeanMs,
+            stats.processingMaxMs, stats.processingP95Ms, stats.processingP99Ms);
+        summarizeLatency(stagingSamplesMs_, stats.stagingMeanMs,
+            stats.stagingMaxMs, stats.stagingP95Ms, stats.stagingP99Ms);
+        summarizeLatency(uploadSamplesMs_, stats.uploadMeanMs,
+            stats.uploadMaxMs, stats.uploadP95Ms, stats.uploadP99Ms);
+        summarizeLatency(endToEndSamplesMs_, stats.endToEndMeanMs,
+            stats.endToEndMaxMs, stats.endToEndP95Ms, stats.endToEndP99Ms);
 
         // The same divisor as the CPU mean above.
         stats.backgroundMeanMs = backgroundSumMs_ / frameCountAsDouble;
@@ -116,6 +148,10 @@ void DiagnosticsAccumulator::reset() noexcept {
     // clear() keeps the reserved capacity, so the next interval allocates
     // nothing either.
     processingSamplesMs_.clear();
+    stagingSamplesMs_.clear();
+    uploadSamplesMs_.clear();
+    endToEndSamplesMs_.clear();
+    deadlineMisses_ = 0;
 
     backgroundSumMs_ = 0.0;
     spectralPreprocessingSumMs_ = 0.0;

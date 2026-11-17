@@ -479,8 +479,12 @@ SaperaAcquiredFrame SaperaFrameSource::nextFrame() {
             cudaGetErrorString(copyError));
     }
 
-    const double uploadMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - uploadStart).count();
+    const std::chrono::steady_clock::time_point inputReadyAt =
+        std::chrono::steady_clock::now();
+    const double uploadMs =
+        std::chrono::duration<double, std::milli>(inputReadyAt - uploadStart).count();
+    const double stagingMs =
+        std::chrono::duration<double, std::milli>(inputReadyAt - event.frameReadyAt).count();
     s.delivered++;
     s.uploadSumMs += uploadMs;
     if (uploadMs > s.uploadMaxMs) {
@@ -488,7 +492,8 @@ SaperaAcquiredFrame SaperaFrameSource::nextFrame() {
     }
 
     return SaperaAcquiredFrame{event.frameId,
-        CudaRawFrameView(static_cast<const std::uint16_t*>(s.deviceFrame->get()), s.dims), host};
+        CudaRawFrameView(static_cast<const std::uint16_t*>(s.deviceFrame->get()), s.dims), host,
+        event.frameReadyAt, stagingMs, uploadMs};
 }
 
 } // namespace oct

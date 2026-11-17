@@ -106,6 +106,10 @@ struct SaperaFrameEvent {
     // a missed BitFlow frame does. The first event is kSaperaFirstFrameId.
     std::uint32_t frameId = 0;
     std::size_t bufferIndex = 0;
+
+    // Timestamped on Sapera's callback thread when the completed frame is
+    // first reported, before it waits in the engine's filled-buffer queue.
+    std::chrono::steady_clock::time_point frameReadyAt;
 };
 
 constexpr std::uint32_t kSaperaFirstFrameId = 0;

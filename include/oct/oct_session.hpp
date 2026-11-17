@@ -125,6 +125,7 @@ struct OctSessionStats {
     std::uint64_t droppedFrames = 0;
     double runProcessingMeanMs = 0.0;
     double runProcessingMaxMs = 0.0;
+    std::uint64_t runDeadlineMisses = 0;
 
     // Frames this report covers. kDiagnosticsEveryNthFrame for a normal
     // report, fewer for the partial one at shutdown.
@@ -137,6 +138,34 @@ struct OctSessionStats {
     double processingMaxMs = 0.0;
     double processingP95Ms = 0.0;
     double processingP99Ms = 0.0;
+
+    // Frame-complete notification to CUDA-input readiness. On Windows this
+    // includes callback queueing, validation, any pinned staging copy, and the
+    // host-to-device transfer. On Jetson it is the zero-copy handoff.
+    double stagingMeanMs = 0.0;
+    double stagingMaxMs = 0.0;
+    double stagingP95Ms = 0.0;
+    double stagingP99Ms = 0.0;
+
+    // Host staging copy (when required) plus host-to-device cudaMemcpy. This
+    // is zero/not-applicable for the Jetson zero-copy acquisition path.
+    double uploadMeanMs = 0.0;
+    double uploadMaxMs = 0.0;
+    double uploadP95Ms = 0.0;
+    double uploadP99Ms = 0.0;
+
+    // Frame-complete notification to synchronized reconstruction completion.
+    // Camera acquisition/waiting and preview work are excluded.
+    double endToEndMeanMs = 0.0;
+    double endToEndMaxMs = 0.0;
+    double endToEndP95Ms = 0.0;
+    double endToEndP99Ms = 0.0;
+
+    // One physical B-scan period is the real-time deadline.
+    double deadlineMs = 0.0;
+    std::uint64_t intervalDeadlineMisses = 0;
+    // Successfully processed frames divided by this interval's wall time.
+    double achievedBScanRateHz = 0.0;
 
     double backgroundMeanMs = 0.0;
     double spectralPreprocessingMeanMs = 0.0;
@@ -201,6 +230,10 @@ private:
     // interval. Its size is the interval's sample count: the CPU figures and
     // the GPU stage means are divided by the same number of frames.
     std::vector<double> processingSamplesMs_;
+    std::vector<double> stagingSamplesMs_;
+    std::vector<double> uploadSamplesMs_;
+    std::vector<double> endToEndSamplesMs_;
+    std::uint64_t deadlineMisses_;
 
     double backgroundSumMs_;
     double spectralPreprocessingSumMs_;
@@ -226,8 +259,10 @@ public:
     // Reserves room for a whole interval, so the live loop never reallocates.
     DiagnosticsAccumulator();
 
-    // One processed B-scan: its wall-clock latency and its GPU stage times.
-    void addFrame(double processingMs, double backgroundMs, double spectralPreprocessingMs,
+    // One processed B-scan: service latencies, deadline result, and GPU stage
+    // times. Every sample vector therefore has exactly the same frame count.
+    void addFrame(double processingMs, double stagingMs, double uploadMs, double endToEndMs,
+        bool deadlineMiss, double backgroundMs, double spectralPreprocessingMs,
         double fftMs, double imageFormationMs);
 
     // The GPU preview conversion of one previewed B-scan.
@@ -249,9 +284,9 @@ public:
 
     // Fills every interval field of `stats` from this interval alone, and
     // marks the interval complete only at exactly kDiagnosticsEveryNthFrame
-    // frames. `elapsedSeconds` is the interval's wall-clock length and is
-    // used only for the achieved preview rate. Whole-run fields are left
-    // alone: they belong to the caller.
+    // frames. `elapsedSeconds` is the interval's wall-clock length and is used
+    // for achieved B-scan and preview rates. Whole-run fields are left alone:
+    // they belong to the caller.
     void summarize(OctSessionStats& stats, double elapsedSeconds);
 
     // Clears every accumulator while keeping the reserved sample room.
@@ -296,6 +331,7 @@ private:
     std::uint64_t droppedFrames_;
     double runProcessingSumMs_;
     double runProcessingMaxMs_;
+    std::uint64_t runDeadlineMisses_;
     std::uint64_t previewsGenerated_;
 
     // The current interval. Reset after every report.

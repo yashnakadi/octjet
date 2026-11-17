@@ -14,7 +14,8 @@
 // shutdown order are one implementation:
 //   source:  start(), stop(), nextFrame(), bufferCount(), frameBytes(), dimensions()
 //   scan:    startScanFromPark(), stopScanAndPark(), status()
-//   frame:   frameId, frame (CUDA-readable view), liveHostSamples() (host-readable)
+//   frame:   frameId, frame (CUDA-readable view), liveHostSamples() (host-readable),
+//            frameReadyAt, stagingMs, uploadMs
 
 #include "oct/oct_session.hpp"
 #include "oct/raw_frame.hpp"

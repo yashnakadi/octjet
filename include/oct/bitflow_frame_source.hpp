@@ -6,6 +6,7 @@
 
 #include "BFciLib.h"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -21,6 +22,17 @@ namespace oct {
 struct AcquiredFrame {
     std::uint32_t frameId = 0;
     CudaRawFrameView frame;
+
+    // First host observation that BitFlow has completed this DMA frame. The
+    // blocking wait for the camera ends before this timestamp, so downstream
+    // end-to-end timing never includes time spent waiting for the next frame.
+    std::chrono::steady_clock::time_point frameReadyAt;
+
+    // From frameReadyAt until the CUDA-readable zero-copy view is ready. There
+    // is no host-to-device upload on the Jetson; uploadMs is therefore zero by
+    // construction and should be reported as not applicable (zero-copy).
+    double stagingMs = 0.0;
+    double uploadMs = 0.0;
 };
 
 // Live acquisition from a BitFlow Axion frame grabber using the GPUDirect

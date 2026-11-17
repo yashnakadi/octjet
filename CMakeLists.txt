@@ -378,6 +378,18 @@ if(OCT_LIVE_HARDWARE)
     )
   endif()
 
+  # Dependency-free frontend for sustained, display-free measurements. It
+  # drives the same OctSession on both live-hardware platforms and writes the
+  # identical interval diagnostics to CSV; no Qt, Boost, or browser is used.
+  add_executable(oct_headless
+    apps/oct_headless.cpp
+  )
+  target_link_libraries(oct_headless
+    PRIVATE
+      oct_session
+      oct_warnings
+  )
+
   # oct_gui is the user-facing frontend. Qt is confined to this target: the
   # shared libraries never see it.
   #

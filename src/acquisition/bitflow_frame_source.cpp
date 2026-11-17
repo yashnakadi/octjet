@@ -461,11 +461,19 @@ AcquiredFrame BitFlowFrameSource::nextFrame() {
 
     tCIU32 frameId = 0;
     tCIU8* framePointer = NULL;
+    std::chrono::steady_clock::time_point frameReadyAt;
+    bool frameReadyTimestamped = false;
 
     // Block until a completed frame exists.
     while (true) {
         const tCIRC circ = CiGetOldestNotDeliveredFrame(device_, &frameId, &framePointer);
         if (kCIEnoErr == circ) {
+            // If the frame was already queued, this is the first host
+            // observation of it. Normally the blocking wait below timestamps
+            // completion slightly earlier, as soon as BitFlow wakes us.
+            if (!frameReadyTimestamped) {
+                frameReadyAt = std::chrono::steady_clock::now();
+            }
             break;
         }
 
@@ -473,6 +481,8 @@ AcquiredFrame BitFlowFrameSource::nextFrame() {
             // Wait indefinitely for the next frame, then look again.
             const tCIRC waitResult = CiWaitNextUndeliveredFrame(device_, -1);
             if (kCIEnoErr == waitResult) {
+                frameReadyAt = std::chrono::steady_clock::now();
+                frameReadyTimestamped = true;
                 continue;
             }
 
@@ -495,8 +505,11 @@ AcquiredFrame BitFlowFrameSource::nextFrame() {
     // path, so the matching cudaHostAlloc buffer is used instead.
     const std::size_t bufferIndex = static_cast<std::size_t>(frameId) % bufferCount_;
     const std::uint16_t* samples = reinterpret_cast<const std::uint16_t*>(hostAllocations_[bufferIndex]);
+    const CudaRawFrameView frame(samples, dims_);
 
-    AcquiredFrame acquired{static_cast<std::uint32_t>(frameId), CudaRawFrameView(samples, dims_)};
+    const double stagingMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - frameReadyAt).count();
+    AcquiredFrame acquired{static_cast<std::uint32_t>(frameId), frame, frameReadyAt, stagingMs, 0.0};
     return acquired;
 }
 

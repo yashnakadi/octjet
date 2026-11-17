@@ -10,6 +10,7 @@
 #include "oct/raw_frame.hpp"
 #include "oct/sapera_geometry.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -31,6 +32,13 @@ struct SaperaAcquiredFrame {
     std::uint32_t frameId = 0;
     CudaRawFrameView frame;
     const std::uint16_t* hostSamples = nullptr;
+
+    // Copied from the Sapera completion callback. Staging covers callback to
+    // GPU-input readiness; upload covers the host staging copy (when needed)
+    // plus the synchronous host-to-device cudaMemcpy.
+    std::chrono::steady_clock::time_point frameReadyAt;
+    double stagingMs = 0.0;
+    double uploadMs = 0.0;
 };
 
 class SaperaFrameSource {
