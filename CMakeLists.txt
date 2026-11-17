@@ -5,7 +5,20 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# CUDA is required: oct-engine targets the NVIDIA Jetson AGX Orin only.
+# CUDA is required. oct-engine targets the NVIDIA Jetson AGX Orin, and also
+# builds on the Windows OCT workstation (MSVC + CUDA).
+#
+# On Windows the compute capability of the workstation GPU must be given
+# explicitly, for example -DCMAKE_CUDA_ARCHITECTURES=86. It is checked here,
+# before enable_language(CUDA), because that call would otherwise fill in the
+# compiler's default and hide the omission.
+if(WIN32 AND NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT DEFINED ENV{CUDAARCHS})
+  message(FATAL_ERROR
+    "Windows builds need the workstation GPU's compute capability: pass "
+    "-DCMAKE_CUDA_ARCHITECTURES=<cc>, for example 86 for an RTX 30-series "
+    "or 89 for an RTX 40-series GPU. No default is assumed.")
+endif()
+
 include(CheckLanguage)
 check_language(CUDA)
 if(NOT CMAKE_CUDA_COMPILER)
@@ -20,6 +33,13 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
   set(CMAKE_CUDA_ARCHITECTURES 87) # Jetson AGX Orin
 endif()
+
+# MSVC reads source files in the system code page unless told otherwise; the
+# sources are UTF-8 (a few comments and GUI strings use non-ASCII text).
+add_compile_options(
+  $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>
+  $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CXX_COMPILER_ID:MSVC>>:-Xcompiler=/utf-8>
+)
 
 # Host C++ translation units include public headers that need
 # <cuda_runtime.h> (via oct/cuda_helpers.hpp), so the toolkit include
@@ -47,6 +67,70 @@ if(OCT_ENABLE_MCC)
   endif()
   message(STATUS "uldaq include: ${ULDAQ_INCLUDE_DIR}")
   message(STATUS "uldaq library: ${ULDAQ_LIBRARY}")
+endif()
+
+# --- Windows workstation hardware -------------------------------------------
+#
+# Teledyne DALSA Sapera LT (Xtium2-CL MX4 frame grabber) and NI-DAQmx (galvo
+# output, external sample clock, start trigger, gate counter). Windows-only,
+# OFF by default, and never needed by a Jetson build. Together they replace
+# BitFlow and the MCC; the CUDA pipeline, session, frontends, and tests are
+# the same sources on both platforms.
+option(OCT_ENABLE_SAPERA "Enable Teledyne DALSA Sapera LT acquisition (Windows workstation)" OFF)
+option(OCT_ENABLE_NIDAQMX "Enable NI-DAQmx galvo scan output (Windows workstation)" OFF)
+
+if((OCT_ENABLE_SAPERA OR OCT_ENABLE_NIDAQMX) AND NOT WIN32)
+  message(FATAL_ERROR "OCT_ENABLE_SAPERA and OCT_ENABLE_NIDAQMX are Windows-only.")
+endif()
+
+if((OCT_ENABLE_SAPERA OR OCT_ENABLE_NIDAQMX) AND (OCT_ENABLE_BITFLOW OR OCT_ENABLE_MCC))
+  message(FATAL_ERROR
+    "Choose one live hardware platform per build: BitFlow/MCC (Jetson) or "
+    "Sapera/NI-DAQmx (Windows).")
+endif()
+
+if(OCT_ENABLE_SAPERA)
+  # The SDK layout is located through cache paths rather than assumed. The
+  # hints are where Sapera LT normally installs (SAPERADIR is set by its
+  # installer); override any of the four variables if they differ.
+  set(SAPERA_ROOT "$ENV{SAPERADIR}" CACHE PATH "Sapera LT install directory")
+  find_path(SAPERA_CLASSES_INCLUDE_DIR NAMES SapClassBasic.h
+    HINTS "${SAPERA_ROOT}" PATH_SUFFIXES Classes/Basic Include)
+  find_path(SAPERA_CORE_INCLUDE_DIR NAMES corapi.h
+    HINTS "${SAPERA_ROOT}" PATH_SUFFIXES Include)
+  find_library(SAPERA_CLASSES_LIBRARY NAMES SapClassBasic
+    HINTS "${SAPERA_ROOT}" PATH_SUFFIXES Lib/Win64 Lib/x64 Lib)
+  find_library(SAPERA_CORE_LIBRARY NAMES corapi
+    HINTS "${SAPERA_ROOT}" PATH_SUFFIXES Lib/Win64 Lib/x64 Lib)
+  if(NOT SAPERA_CLASSES_INCLUDE_DIR OR NOT SAPERA_CORE_INCLUDE_DIR OR
+     NOT SAPERA_CLASSES_LIBRARY OR NOT SAPERA_CORE_LIBRARY)
+    message(FATAL_ERROR
+      "OCT_ENABLE_SAPERA=ON requires the Sapera LT SDK. Set SAPERA_ROOT, or "
+      "SAPERA_CLASSES_INCLUDE_DIR (SapClassBasic.h), SAPERA_CORE_INCLUDE_DIR "
+      "(corapi.h), SAPERA_CLASSES_LIBRARY and SAPERA_CORE_LIBRARY directly.")
+  endif()
+  message(STATUS "Sapera classes include: ${SAPERA_CLASSES_INCLUDE_DIR}")
+  message(STATUS "Sapera core include: ${SAPERA_CORE_INCLUDE_DIR}")
+  message(STATUS "Sapera libraries: ${SAPERA_CLASSES_LIBRARY}; ${SAPERA_CORE_LIBRARY}")
+endif()
+
+if(OCT_ENABLE_NIDAQMX)
+  # The ANSI C support NI-DAQmx installs for external compilers.
+  set(NIDAQMX_ROOT
+    "C:/Program Files (x86)/National Instruments/Shared/ExternalCompilerSupport/C"
+    CACHE PATH "NI-DAQmx ANSI C support directory")
+  find_path(NIDAQMX_INCLUDE_DIR NAMES NIDAQmx.h
+    HINTS "${NIDAQMX_ROOT}" PATH_SUFFIXES include)
+  find_library(NIDAQMX_LIBRARY NAMES NIDAQmx
+    HINTS "${NIDAQMX_ROOT}" PATH_SUFFIXES lib64/msvc lib32/msvc)
+  if(NOT NIDAQMX_INCLUDE_DIR OR NOT NIDAQMX_LIBRARY)
+    message(FATAL_ERROR
+      "OCT_ENABLE_NIDAQMX=ON requires NI-DAQmx with its ANSI C support. Set "
+      "NIDAQMX_ROOT, or NIDAQMX_INCLUDE_DIR (NIDAQmx.h) and NIDAQMX_LIBRARY "
+      "(NIDAQmx.lib) directly.")
+  endif()
+  message(STATUS "NI-DAQmx include: ${NIDAQMX_INCLUDE_DIR}")
+  message(STATUS "NI-DAQmx library: ${NIDAQMX_LIBRARY}")
 endif()
 
 if(OCT_ENABLE_BITFLOW)
@@ -92,7 +176,11 @@ endif()
 add_library(oct_warnings INTERFACE)
 target_compile_options(oct_warnings INTERFACE
   $<$<COMPILE_LANG_AND_ID:CXX,GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
-  $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>
+  $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-Xcompiler=-Wall,-Wextra>
+  # MSVC: cl.exe does not understand -Wextra, and /Wall floods with system
+  # header warnings, so /W4 is the equivalent level.
+  $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/W4>
+  $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CXX_COMPILER_ID:MSVC>>:-Xcompiler=/W4>
 )
 
 add_library(oct_core STATIC
@@ -178,13 +266,83 @@ if(OCT_ENABLE_MCC)
   )
 endif()
 
+# The vendor-free half of the Windows hardware layer: workstation
+# configuration, Sapera geometry and buffer ownership, the 10-bit sample
+# check, and the NI-DAQmx scan plan. No Sapera or NI header, so it is built on
+# every platform and its tests run on the Jetson and any host too.
+add_library(oct_windows_support STATIC
+  src/acquisition/sapera_geometry.cpp
+  src/app/windows_hardware_config.cpp
+  src/hardware/nidaqmx_scan_plan.cpp
+)
+target_link_libraries(oct_windows_support PUBLIC oct_core PRIVATE oct_warnings)
+
+# Sapera LT acquisition. The SDK include paths are PRIVATE: no header outside
+# src/acquisition/sapera_frame_source.cpp includes Sapera.
+if(OCT_ENABLE_SAPERA)
+  add_library(oct_sapera STATIC
+    src/acquisition/sapera_frame_source.cpp
+  )
+  target_include_directories(oct_sapera PRIVATE
+    "${SAPERA_CLASSES_INCLUDE_DIR}"
+    "${SAPERA_CORE_INCLUDE_DIR}"
+  )
+  # Sapera includes <windows.h>; NOMINMAX keeps its min/max macros away from
+  # std::min, std::max, and std::numeric_limits.
+  target_compile_definitions(oct_sapera PRIVATE NOMINMAX)
+  target_link_libraries(oct_sapera
+    PUBLIC
+      oct_windows_support
+      oct_core
+      CUDA::cudart
+    PRIVATE
+      "${SAPERA_CLASSES_LIBRARY}"
+      "${SAPERA_CORE_LIBRARY}"
+      oct_warnings
+  )
+endif()
+
+# NI-DAQmx galvo output. NIDAQmx.h stays inside
+# src/hardware/nidaqmx_scan_controller.cpp.
+if(OCT_ENABLE_NIDAQMX)
+  add_library(oct_nidaqmx STATIC
+    src/hardware/nidaqmx_scan_controller.cpp
+  )
+  target_include_directories(oct_nidaqmx PRIVATE "${NIDAQMX_INCLUDE_DIR}")
+  target_compile_definitions(oct_nidaqmx PRIVATE NOMINMAX)
+  target_link_libraries(oct_nidaqmx
+    PUBLIC
+      oct_windows_support
+      oct_core
+    PRIVATE
+      "${NIDAQMX_LIBRARY}"
+      oct_warnings
+  )
+endif()
+
+# The live hardware pair OctSession drives. One per build; see
+# src/app/live_hardware.hpp.
+set(OCT_LIVE_HARDWARE OFF)
+if(OCT_ENABLE_BITFLOW AND OCT_ENABLE_MCC)
+  set(OCT_LIVE_HARDWARE ON)
+elseif(OCT_ENABLE_SAPERA AND OCT_ENABLE_NIDAQMX)
+  set(OCT_LIVE_HARDWARE ON)
+
+  # The workstation hardware file compiled into the Windows session. The
+  # OCT_HARDWARE_CONFIG environment variable overrides it at run time.
+  set(OCT_WINDOWS_HARDWARE_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/config/windows_workstation.cfg"
+    CACHE FILEPATH "Windows workstation hardware configuration file")
+  file(TO_CMAKE_PATH "${OCT_WINDOWS_HARDWARE_CONFIG}" OCT_WINDOWS_HARDWARE_CONFIG_PATH)
+endif()
+
 # oct_session is the live OCT runtime: acquisition, CUDA processing, scan
-# control, preview transfer, diagnostics, and safe shutdown. It drives both
-# BitFlow and the MCC, so it is built only when both are enabled.
+# control, preview transfer, diagnostics, and safe shutdown. It drives one
+# acquisition and one scan output, BitFlow and the MCC on the Jetson or
+# Sapera and NI-DAQmx on Windows, so it is built only when a pair is enabled.
 #
 # It depends on no GUI or image library, which is what keeps Qt out of the
 # engine and lets the runtime be tested without a display.
-if(OCT_ENABLE_BITFLOW AND OCT_ENABLE_MCC)
+if(OCT_LIVE_HARDWARE)
   # OctSession is run on a worker thread by oct_gui, so consumers need pthreads
   # on Linux.
   find_package(Threads REQUIRED)
@@ -193,15 +351,32 @@ if(OCT_ENABLE_BITFLOW AND OCT_ENABLE_MCC)
     src/app/oct_session.cpp
   )
 
-  target_link_libraries(oct_session
-    PUBLIC
-      oct_bitflow
-      oct_mcc
-      oct_core
-      Threads::Threads
-    PRIVATE
-      oct_warnings
-  )
+  if(OCT_ENABLE_BITFLOW AND OCT_ENABLE_MCC)
+    target_link_libraries(oct_session
+      PUBLIC
+        oct_bitflow
+        oct_mcc
+        oct_core
+        Threads::Threads
+      PRIVATE
+        oct_warnings
+    )
+  else()
+    target_link_libraries(oct_session
+      PUBLIC
+        oct_sapera
+        oct_nidaqmx
+        oct_windows_support
+        oct_core
+        Threads::Threads
+      PRIVATE
+        oct_warnings
+    )
+    target_compile_definitions(oct_session PRIVATE
+      OCT_LIVE_WINDOWS
+      OCT_WINDOWS_HARDWARE_CONFIG_DEFAULT="${OCT_WINDOWS_HARDWARE_CONFIG_PATH}"
+    )
+  endif()
 
   # oct_gui is the user-facing frontend. Qt is confined to this target: the
   # shared libraries never see it.
@@ -294,6 +469,11 @@ if(TARGET oct_session)
         Boost::boost
     )
 
+    # Boost.Asio needs the target Windows version (0x0A00 is Windows 10).
+    if(WIN32)
+      target_compile_definitions(oct_web PRIVATE _WIN32_WINNT=0x0A00)
+    endif()
+
     find_package(Boost QUIET COMPONENTS system)
     if(TARGET Boost::system)
       target_link_libraries(oct_web PRIVATE Boost::system)
@@ -328,8 +508,9 @@ if(TARGET oct_session)
 else()
   message(STATUS
     "oct_web will not be built: it runs an OctSession, so it needs "
-    "OCT_ENABLE_BITFLOW=ON and OCT_ENABLE_MCC=ON. oct_web_routes and its "
-    "tests are unaffected.")
+    "OCT_ENABLE_BITFLOW=ON and OCT_ENABLE_MCC=ON (Jetson), or "
+    "OCT_ENABLE_SAPERA=ON and OCT_ENABLE_NIDAQMX=ON (Windows). oct_web_routes "
+    "and its tests are unaffected.")
 endif()
 
 enable_testing()
@@ -435,6 +616,18 @@ add_test(NAME oct_session_config COMMAND oct_session_config_test)
 # add_executable(oct_preview_scheduler_test tests/test_preview_scheduler.cpp)
 # target_link_libraries(oct_preview_scheduler_test PRIVATE oct_core oct_warnings)
 # add_test(NAME preview_scheduler COMMAND oct_preview_scheduler_test)
+
+# The vendor-free Windows hardware glue: the workstation file, Sapera geometry,
+# buffer ownership, the 10-bit sample check, and the NI-DAQmx scan plan. No
+# Sapera, NI-DAQmx, CUDA device, or Windows needed. tests/ is git-ignored, so
+# the target exists only where the source does.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_hardware.cpp")
+  add_executable(oct_windows_hardware_test tests/test_windows_hardware.cpp)
+  target_link_libraries(oct_windows_hardware_test PRIVATE oct_windows_support oct_warnings)
+  target_compile_definitions(oct_windows_hardware_test
+    PRIVATE OCT_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
+  add_test(NAME windows_hardware COMMAND oct_windows_hardware_test)
+endif()
 
 add_executable(oct_preview_test tests/test_oct_preview.cpp)
 target_link_libraries(oct_preview_test PRIVATE oct_core oct_warnings)

@@ -29,7 +29,11 @@ namespace {
 #error "OCT_WEB_CALIBRATION_FILE must be defined by the build"
 #endif
 
+#if defined(_WIN32)
+constexpr const char* kJetsonLanAddress = "localhost";
+#else
 constexpr const char* kJetsonLanAddress = "192.168.0.10";
+#endif
 constexpr const char* kBindAddress = "0.0.0.0";
 
 oct::OctSessionConfig defaultSessionConfig() {

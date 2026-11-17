@@ -1,0 +1,72 @@
+#pragma once
+
+// Live acquisition from a Teledyne DALSA Xtium2-CL MX4 through Sapera LT, for
+// the Windows workstation. Compiled only when OCT_ENABLE_SAPERA=ON.
+//
+// No Sapera header is included here; the SDK stays inside
+// sapera_frame_source.cpp, so the session and the frontends need no Sapera
+// include path.
+
+#include "oct/raw_frame.hpp"
+#include "oct/sapera_geometry.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+
+namespace oct {
+
+// One completed frame.
+//
+// `frame` is a copy of the frame on the GPU, for the CUDA pipeline: a discrete
+// GPU cannot read the grabber's host buffer the way the Jetson's integrated
+// GPU reads the BitFlow buffer. `hostSamples` points at the same frame in the
+// Sapera buffer the engine currently holds, for host-side reads such as raw
+// capture.
+//
+// IMPORTANT: both stay valid only until the next nextFrame() or stop(). The
+// held Sapera buffer is handed back to Sapera on the next nextFrame(), and
+// the device copy is overwritten by it.
+struct SaperaAcquiredFrame {
+    std::uint32_t frameId = 0;
+    CudaRawFrameView frame;
+    const std::uint16_t* hostSamples = nullptr;
+};
+
+class SaperaFrameSource {
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+
+public:
+    // Opens the acquisition from the .ccf, sets the crop to `dims`, checks
+    // that the frames are Mono16 with a 10-bit pixel depth, creates the
+    // buffer ring and the device frame, and leaves the strobe (the NI sample
+    // clock) off. Throws before anything is started if any of that fails.
+    SaperaFrameSource(const SaperaSourceConfig& config, FrameDimensions dims);
+    ~SaperaFrameSource();
+    SaperaFrameSource(const SaperaFrameSource&) = delete;
+    SaperaFrameSource& operator=(const SaperaFrameSource&) = delete;
+    SaperaFrameSource(SaperaFrameSource&&) = delete;
+    SaperaFrameSource& operator=(SaperaFrameSource&&) = delete;
+
+    FrameDimensions dimensions() const noexcept;
+    std::size_t bufferCount() const noexcept;
+    std::size_t frameBytes() const noexcept;
+
+    // Starts the transfer, then enables the strobe, whose first edge starts
+    // the already-armed NI AO and gate tasks.
+    void start();
+
+    // Disables the strobe first, so the NI sample clock goes quiet before the
+    // DAQ tasks are stopped, then stops the transfer. Safe to call when
+    // already stopped.
+    void stop();
+
+    // Gives back the previously delivered buffer, waits for the next frame,
+    // checks its samples are 10-bit LSB-aligned, and uploads it to the GPU.
+    // Throws on a timeout, an ownership violation, or out-of-range samples.
+    SaperaAcquiredFrame nextFrame();
+};
+
+} // namespace oct

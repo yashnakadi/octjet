@@ -1,14 +1,15 @@
-// The live OCT runtime. Built only when both BitFlow and MCC support are
-// enabled, because it drives both.
+// The live OCT runtime. Built only when a complete live hardware pair is
+// enabled: BitFlow and MCC on the Jetson, or Sapera and NI-DAQmx on the
+// Windows workstation (see live_hardware.hpp).
 
 #include "oct/oct_session.hpp"
 
-#include "oct/bitflow_frame_source.hpp"
+#include "live_hardware.hpp"
+
 #include "oct/bitflow_geometry.hpp"
 #include "oct/calibration_csv.hpp"
 #include "oct/dispersion.hpp"
 #include "oct/k_linearization.hpp"
-#include "oct/mcc_scan_controller.hpp"
 #include "oct/oct_pipeline.hpp"
 #include "oct/oct_preview.hpp"
 #include "oct/raw_capture.hpp"
@@ -42,15 +43,15 @@ std::string describeBytes(std::size_t bytes) {
 }
 
 // Stops the hardware:
-// BitFlow stops first so the line clock goes quiet, then the MCC scan, then the galvos are parked at 0 V.
+// acquisition stops first so the line clock goes quiet, then the scan output, then the galvos are parked at 0 V.
 class HardwareStopper {
 private:
-    BitFlowFrameSource& source_;
-    MccScanController& scanController_;
+    LiveFrameSource& source_;
+    LiveScanController& scanController_;
     bool alreadyStopped_;
 
 public:
-    HardwareStopper(BitFlowFrameSource& source, MccScanController& scanController)
+    HardwareStopper(LiveFrameSource& source, LiveScanController& scanController)
         : source_(source), scanController_(scanController), alreadyStopped_(false) {}
 
     ~HardwareStopper() {
@@ -133,6 +134,14 @@ void OctSession::run() {
 
     const GalvoScanParameters scan = galvoScanFor(config_);
 
+    // Platform hardware settings, validated before anything is reserved or
+    // opened. Empty on the Jetson.
+    const LiveHardwareSettings hardware = loadLiveHardwareSettings();
+    const std::string hardwareDescription = describeLiveHardware(hardware);
+    if (!hardwareDescription.empty()) {
+        log(OctLogLevel::Info, hardwareDescription);
+    }
+
     // --- Capture memory ---------------------------------------------------
     std::unique_ptr<RawCaptureController> capture;
 
@@ -179,10 +188,11 @@ void OctSession::run() {
     const std::vector<double> yWaveform = buildGalvoYWaveform(scan);
 
     // Declaration order is the shutdown order: source is destroyed before
-    // scanController, so BitFlow always stops before the MCC is torn down.
-    // The MCC repeats one whole volume.
-    MccScanController scanController(volumeSampleCount_, xWaveform, yWaveform);
-    BitFlowFrameSource source(0, acquisitionDims_);
+    // scanController, so acquisition always stops before the scan output is
+    // torn down. The scan output repeats one whole volume.
+    LiveScanController scanController =
+        makeLiveScanController(hardware, config_, scan, volumeSampleCount_, xWaveform, yWaveform);
+    LiveFrameSource source = makeLiveFrameSource(hardware, config_, scan, acquisitionDims_);
 
     log(OctLogLevel::Info, "scan: " + std::to_string(config_.yStepsPerVolume) +
         " Y step(s) x " + std::to_string(config_.bScansPerYStep) + " B-scan(s) per step = " +
@@ -228,22 +238,29 @@ void OctSession::run() {
 
     scanController.startScanFromPark();
 
-    log(OctLogLevel::Info, "starting BitFlow acquisition");
+    log(OctLogLevel::Info, std::string("starting ") + kLiveAcquisitionName + " acquisition");
     source.start();
 
-    // The first acquired frame is intentionally discarded. Its EOF releases
+    // On the Jetson the first acquired frame is intentionally discarded. Its EOF releases
     // the Axion line-clock gate so the next frame's first LVAL clocks MCC AO
     // sample 0. It is dropped before frame-ID bookkeeping begins, so its ID
     // becomes the baseline for gap detection rather than being reported as a
     // gap. It is also dropped before the capture controller sees anything.
     std::uint32_t lastFrameId = 0;
     bool haveLastFrameId = false;
-    {
-        const AcquiredFrame syncFrame = source.nextFrame();
+    if constexpr (kLiveDiscardsSynchronizationFrame) {
+        const LiveAcquiredFrame syncFrame = source.nextFrame();
         lastFrameId = syncFrame.frameId;
         haveLastFrameId = true;
         log(OctLogLevel::Info, "discarded synchronization frame " + std::to_string(syncFrame.frameId) +
             " (its EOF releases the line-clock gate)");
+    } else {
+        // No synchronization frame: the first frame is B-scan 0 of the
+        // volume. The baseline sits one ID before it, so a frame lost ahead
+        // of the first delivered one is still a counted gap and raw capture
+        // stays aligned to the volume.
+        lastFrameId = kLiveFirstFrameId - 1u;
+        haveLastFrameId = true;
     }
 
     setState(OctSessionState::Running);
@@ -280,7 +297,7 @@ void OctSession::run() {
             diagnostics_.summarize(stats, intervalSeconds);
 
             if (includeMcc) {
-                const MccScanStatus mccStatus = scanController.status();
+                const LiveScanStatus mccStatus = scanController.status();
                 stats.mccStatusValid = true;
                 stats.mccRunning = mccStatus.running;
                 stats.mccCurrentScanCount = mccStatus.currentScanCount;
@@ -314,7 +331,7 @@ void OctSession::run() {
             }
         }
 
-        const AcquiredFrame acquired = source.nextFrame();
+        const LiveAcquiredFrame acquired = source.nextFrame();
 
         std::uint32_t missed = 0;
         if (haveLastFrameId) {
@@ -360,6 +377,12 @@ void OctSession::run() {
         const CudaRawFrameView activeFrame =
             activeView(acquired.frame, config_.leadInSamples, processingDims_);
 
+        // The same active rows, for reads on the host. On the Jetson this is
+        // activeFrame.data() itself; on Windows activeFrame is the GPU copy
+        // and this is the grabber buffer it was copied from.
+        const std::uint16_t* const activeHostSamples =
+            liveHostSamples(acquired) + config_.leadInSamples * config_.spectralSamples;
+
         // --- Raw capture copy ---------------------------------------------
         if (capture) {
             std::uint16_t* const captureDestination = capture->destinationForCurrentFrame();
@@ -371,7 +394,7 @@ void OctSession::run() {
                         " volume(s) (" + std::to_string(capture->plan().targetFrames) + " B-scans)");
                 }
 
-                std::memcpy(captureDestination, activeFrame.data(), capture->plan().bytesPerBScan);
+                std::memcpy(captureDestination, activeHostSamples, capture->plan().bytesPerBScan);
             }
         }
 
@@ -417,7 +440,7 @@ void OctSession::run() {
             if (previewCallback_) {
                 const std::size_t spectrumALine = config_.activeLines / 2;
                 const std::uint16_t* const spectrumSource =
-                    activeFrame.data() + spectrumALine * config_.spectralSamples;
+                    activeHostSamples + spectrumALine * config_.spectralSamples;
 
                 const auto copyStart = std::chrono::steady_clock::now();
                 const PreviewFramePtr frame = makeOctPreviewFrame(previewDownloadPixels,
@@ -500,7 +523,9 @@ void OctSession::run() {
         metadata.activeALinesPerBScan = capture->plan().activeLines;
         metadata.leadInALines = config_.leadInSamples;
         metadata.flybackALines = config_.flybackSamples;
-        metadata.physicalALinesPerCameraFrame = scanCycleSamples_;
+        // The frame the camera actually delivered: the whole scan cycle from
+        // BitFlow, the gated lead-in + active lines from Sapera.
+        metadata.physicalALinesPerCameraFrame = source.dimensions().aLines;
         metadata.cameraBitDepth = kBitFlowBitsPerPixel;
         metadata.xMinVolts = config_.xMinVolts;
         metadata.xMaxVolts = config_.xMaxVolts;
