@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -22,6 +23,9 @@
 namespace {
 
 volatile std::sig_atomic_t gStopSignal = 0;
+
+// One year
+constexpr std::uint64_t kMaximumDurationSeconds = 365ull * 24ull * 3600ull;
 
 void onSignal(int) {
     gStopSignal = 1;
@@ -102,6 +106,10 @@ Options parseOptions(int argc, char** argv) {
             if (options.durationSeconds == 0) {
                 argumentError("duration-seconds must be greater than zero");
             }
+            if (options.durationSeconds > kMaximumDurationSeconds) {
+                argumentError("duration-seconds must be at most " +
+                    std::to_string(kMaximumDurationSeconds));
+            }
         } else if (argument == "--stats") {
             options.statsPath = requireValue(i, argc, argv);
         } else if (argument == "--spectral-samples") {
@@ -153,15 +161,23 @@ void printUsage(const char* executable) {
         "Usage: %s --calibration PATH [options]\n"
         "\n"
         "Sustained, display-free OCT run. Raw capture and preview are disabled.\n"
-        "The default duration is 3600 seconds and the default statistics file\n"
-        "is oct_headless_stats.csv. Press Ctrl+C for an orderly early stop.\n"
+        "One CSV row is written per 10,000 processed B-scans, plus a final row\n"
+        "marked interval_complete=0 for any remainder. Every percentile in a row\n"
+        "covers that row's frames only. Press Ctrl+C for an orderly early stop.\n"
+        "\n"
+        "The camera A-line rate is set on the camera, not by this program.\n"
+        "--a-line-rate-khz declares it, for the B-scan rate, the deadline, the\n"
+        "scan output timing, and the reported figures; it must match the camera.\n"
         "\n"
         "Options:\n"
-        "  --duration-seconds N       Run duration after acquisition reaches Running\n"
-        "  --stats PATH               Interval statistics CSV\n"
+        "  --calibration PATH         Required: the calibration CSV\n"
+        "  --duration-seconds N       Measured duration from Running; default 3600,\n"
+        "                             at most 31536000\n"
+        "  --stats PATH               Interval statistics CSV; default\n"
+        "                             oct_headless_stats.csv. Must not already exist\n"
         "  --spectral-samples N       Default 2048\n"
         "  --active-lines N           Default 1024\n"
-        "  --a-line-rate-khz VALUE    Default 250\n"
+        "  --a-line-rate-khz VALUE    Declared camera A-line rate; default 250\n"
         "  --c2 VALUE                 Default 0\n"
         "  --c3 VALUE                 Default 0\n"
         "  --x-min VALUE              Default -1.5 V\n"
@@ -203,21 +219,39 @@ int main(int argc, char** argv) {
             return 0;
         }
 
+        // Validates the configuration before any file is created.
+        oct::OctSession session(options.session);
+
+        // An earlier measurement is never overwritten.
+        std::error_code existsError;
+        if (std::filesystem::exists(options.statsPath, existsError) || existsError) {
+            throw std::runtime_error("statistics file already exists (or cannot be checked): " +
+                options.statsPath + "; choose another --stats path");
+        }
+
         std::ofstream stats(options.statsPath, std::ios::out | std::ios::trunc);
         if (!stats) {
             throw std::runtime_error("cannot open statistics file: " + options.statsPath);
         }
+        // elapsed_s is the time from Running to when the row was written; the
+        // final partial row is written after hardware shutdown, so it includes
+        // that shutdown (achieved_bscan_rate_hz does not).
         stats << "elapsed_s,interval_frames,interval_complete,processed_frames,dropped_frames,"
-                 "deadline_ms,achieved_bscan_rate_hz,interval_deadline_misses,run_deadline_misses,"
+                 "deadline_ms,achieved_bscan_rate_hz,interval_deadline_exceedances,"
+                 "run_deadline_exceedances,"
                  "processing_mean_ms,processing_max_ms,processing_p95_ms,processing_p99_ms,"
                  "staging_mean_ms,staging_max_ms,staging_p95_ms,staging_p99_ms,"
                  "upload_mean_ms,upload_max_ms,upload_p95_ms,upload_p99_ms,"
-                 "end_to_end_mean_ms,end_to_end_max_ms,end_to_end_p95_ms,end_to_end_p99_ms,"
+                 "service_latency_mean_ms,service_latency_max_ms,service_latency_p95_ms,"
+                 "service_latency_p99_ms,"
                  "background_mean_ms,preprocessing_mean_ms,fft_mean_ms,image_mean_ms,"
                  "gpu_pipeline_mean_ms,run_processing_mean_ms,run_processing_max_ms\n";
         stats << std::fixed << std::setprecision(6);
+        stats.flush();
+        if (!stats) {
+            throw std::runtime_error("cannot write statistics file: " + options.statsPath);
+        }
 
-        oct::OctSession session(options.session);
         std::atomic<bool> running(false);
         std::atomic<bool> finished(false);
         std::chrono::steady_clock::time_point runStart;
@@ -251,8 +285,8 @@ int main(int argc, char** argv) {
                   << value.droppedFrames << ','
                   << value.deadlineMs << ','
                   << value.achievedBScanRateHz << ','
-                  << value.intervalDeadlineMisses << ','
-                  << value.runDeadlineMisses << ','
+                  << value.intervalDeadlineExceedances << ','
+                  << value.runDeadlineExceedances << ','
                   << value.processingMeanMs << ','
                   << value.processingMaxMs << ','
                   << value.processingP95Ms << ','
@@ -265,10 +299,10 @@ int main(int argc, char** argv) {
                   << value.uploadMaxMs << ','
                   << value.uploadP95Ms << ','
                   << value.uploadP99Ms << ','
-                  << value.endToEndMeanMs << ','
-                  << value.endToEndMaxMs << ','
-                  << value.endToEndP95Ms << ','
-                  << value.endToEndP99Ms << ','
+                  << value.serviceLatencyMeanMs << ','
+                  << value.serviceLatencyMaxMs << ','
+                  << value.serviceLatencyP95Ms << ','
+                  << value.serviceLatencyP99Ms << ','
                   << value.backgroundMeanMs << ','
                   << value.spectralPreprocessingMeanMs << ','
                   << value.fftMeanMs << ','
@@ -278,14 +312,14 @@ int main(int argc, char** argv) {
                   << value.runProcessingMaxMs << '\n';
             stats.flush();
 
-            std::printf("frames=%llu dropped=%llu deadline_misses=%llu "
-                        "processing_p99=%.3f ms end_to_end_p99=%.3f ms "
-                        "end_to_end_max=%.3f ms rate=%.3f B-scans/s\n",
+            std::printf("frames=%llu dropped=%llu run_deadline_exceedances=%llu "
+                        "processing_p99=%.3f ms service_latency_p99=%.3f ms "
+                        "service_latency_max=%.3f ms rate=%.3f B-scans/s\n",
                 static_cast<unsigned long long>(value.processedFrames),
                 static_cast<unsigned long long>(value.droppedFrames),
-                static_cast<unsigned long long>(value.runDeadlineMisses),
-                value.processingP99Ms, value.endToEndP99Ms,
-                value.endToEndMaxMs, value.achievedBScanRateHz);
+                static_cast<unsigned long long>(value.runDeadlineExceedances),
+                value.processingP99Ms, value.serviceLatencyP99Ms,
+                value.serviceLatencyMaxMs, value.achievedBScanRateHz);
             std::fflush(stdout);
         });
 
@@ -310,7 +344,11 @@ int main(int argc, char** argv) {
         while (!finished.load()) {
             const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
             if (!timerStarted && running.load()) {
-                deadline = now + std::chrono::seconds(options.durationSeconds);
+                // runStart was written before `running` was set, so reading
+                // it here is ordered. Timing from it rather than from this
+                // poll keeps the duration from starting up to one poll late.
+                deadline = runStart + std::chrono::seconds(
+                    static_cast<std::chrono::seconds::rep>(options.durationSeconds));
                 timerStarted = true;
                 std::printf("headless measurement started for %llu second(s)\n",
                     static_cast<unsigned long long>(options.durationSeconds));
@@ -327,6 +365,13 @@ int main(int argc, char** argv) {
         worker.join();
         if (workerFailure) {
             std::rethrow_exception(workerFailure);
+        }
+
+        // A failed write (a full disk, for example) is reported rather than
+        // leaving a silently truncated measurement.
+        stats.flush();
+        if (!stats) {
+            throw std::runtime_error("writing the statistics file failed: " + options.statsPath);
         }
 
         std::printf("statistics written to %s\n", options.statsPath.c_str());

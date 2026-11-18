@@ -24,8 +24,10 @@ struct AcquiredFrame {
     CudaRawFrameView frame;
 
     // First host observation that BitFlow has completed this DMA frame. The
-    // blocking wait for the camera ends before this timestamp, so downstream
-    // end-to-end timing never includes time spent waiting for the next frame.
+    // blocking wait for the camera ends before this timestamp, so the service
+    // latency never includes time spent waiting for the next frame. A frame
+    // already queued when the worker asks is timestamped then, not at DMA
+    // completion, so time it spent queued is not included.
     std::chrono::steady_clock::time_point frameReadyAt;
 
     // From frameReadyAt until the CUDA-readable zero-copy view is ready. There

@@ -26,7 +26,7 @@ void summarizeLatency(std::vector<double>& samples, double& meanMs, double& maxM
 } // namespace
 
 DiagnosticsAccumulator::DiagnosticsAccumulator()
-    : deadlineMisses_(0),
+    : deadlineExceedances_(0),
     backgroundSumMs_(0.0),
     spectralPreprocessingSumMs_(0.0),
     fftSumMs_(0.0),
@@ -44,18 +44,18 @@ DiagnosticsAccumulator::DiagnosticsAccumulator()
     processingSamplesMs_.reserve(static_cast<std::size_t>(kDiagnosticsEveryNthFrame));
     stagingSamplesMs_.reserve(static_cast<std::size_t>(kDiagnosticsEveryNthFrame));
     uploadSamplesMs_.reserve(static_cast<std::size_t>(kDiagnosticsEveryNthFrame));
-    endToEndSamplesMs_.reserve(static_cast<std::size_t>(kDiagnosticsEveryNthFrame));
+    serviceLatencySamplesMs_.reserve(static_cast<std::size_t>(kDiagnosticsEveryNthFrame));
 }
 
 void DiagnosticsAccumulator::addFrame(double processingMs, double stagingMs, double uploadMs,
-    double endToEndMs, bool deadlineMiss, double backgroundMs,
+    double serviceLatencyMs, bool deadlineExceeded, double backgroundMs,
     double spectralPreprocessingMs, double fftMs, double imageFormationMs) {
     processingSamplesMs_.push_back(processingMs);
     stagingSamplesMs_.push_back(stagingMs);
     uploadSamplesMs_.push_back(uploadMs);
-    endToEndSamplesMs_.push_back(endToEndMs);
-    if (deadlineMiss) {
-        deadlineMisses_++;
+    serviceLatencySamplesMs_.push_back(serviceLatencyMs);
+    if (deadlineExceeded) {
+        deadlineExceedances_++;
     }
     backgroundSumMs_ += backgroundMs;
     spectralPreprocessingSumMs_ += spectralPreprocessingMs;
@@ -90,7 +90,7 @@ void DiagnosticsAccumulator::summarize(OctSessionStats& stats, double elapsedSec
     stats.intervalFrames = frames;
     // Exactly a full interval, never "about" one.
     stats.intervalComplete = (frames == kDiagnosticsEveryNthFrame);
-    stats.intervalDeadlineMisses = deadlineMisses_;
+    stats.intervalDeadlineExceedances = deadlineExceedances_;
     stats.achievedBScanRateHz = (frames > 0 && elapsedSeconds > 0.0)
         ? static_cast<double>(frames) / elapsedSeconds
         : 0.0;
@@ -106,8 +106,8 @@ void DiagnosticsAccumulator::summarize(OctSessionStats& stats, double elapsedSec
             stats.stagingMaxMs, stats.stagingP95Ms, stats.stagingP99Ms);
         summarizeLatency(uploadSamplesMs_, stats.uploadMeanMs,
             stats.uploadMaxMs, stats.uploadP95Ms, stats.uploadP99Ms);
-        summarizeLatency(endToEndSamplesMs_, stats.endToEndMeanMs,
-            stats.endToEndMaxMs, stats.endToEndP95Ms, stats.endToEndP99Ms);
+        summarizeLatency(serviceLatencySamplesMs_, stats.serviceLatencyMeanMs,
+            stats.serviceLatencyMaxMs, stats.serviceLatencyP95Ms, stats.serviceLatencyP99Ms);
 
         // The same divisor as the CPU mean above.
         stats.backgroundMeanMs = backgroundSumMs_ / frameCountAsDouble;
@@ -150,8 +150,8 @@ void DiagnosticsAccumulator::reset() noexcept {
     processingSamplesMs_.clear();
     stagingSamplesMs_.clear();
     uploadSamplesMs_.clear();
-    endToEndSamplesMs_.clear();
-    deadlineMisses_ = 0;
+    serviceLatencySamplesMs_.clear();
+    deadlineExceedances_ = 0;
 
     backgroundSumMs_ = 0.0;
     spectralPreprocessingSumMs_ = 0.0;

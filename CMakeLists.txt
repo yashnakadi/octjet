@@ -390,6 +390,49 @@ if(OCT_LIVE_HARDWARE)
       oct_warnings
   )
 
+  # Native Windows frontend, functionally equivalent to oct_gui, built only
+  # from Windows SDK APIs: no Qt, MFC, WinUI, .NET, or other GUI library.
+  # Windows-only, and only with the workstation hardware pair. A GUI-subsystem
+  # (WIN32) executable with Unicode Win32 APIs.
+  if(WIN32 AND OCT_ENABLE_SAPERA AND OCT_ENABLE_NIDAQMX)
+    add_executable(oct_gui_win32 WIN32
+      apps/oct_gui_win32.cpp
+      apps/oct_win32_main_window.cpp
+      apps/oct_win32_main_window.hpp
+      apps/oct_win32_bscan_view.cpp
+      apps/oct_win32_bscan_view.hpp
+      apps/oct_win32_spectrum_plot.cpp
+      apps/oct_win32_spectrum_plot.hpp
+      apps/oct_win32_gui_model.cpp
+      apps/oct_win32_gui_model.hpp
+    )
+
+    target_compile_definitions(oct_gui_win32
+      PRIVATE
+        UNICODE
+        _UNICODE
+        NOMINMAX
+        _WIN32_WINNT=0x0A00
+    )
+
+    target_include_directories(oct_gui_win32
+      PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/apps
+    )
+
+    target_link_libraries(oct_gui_win32
+      PRIVATE
+        oct_session
+        oct_warnings
+        user32
+        gdi32
+        comctl32
+        comdlg32
+        ole32
+        shell32
+    )
+  endif()
+
   # oct_gui is the user-facing frontend. Qt is confined to this target: the
   # shared libraries never see it.
   #
@@ -639,6 +682,21 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_hardware.cpp")
   target_compile_definitions(oct_windows_hardware_test
     PRIVATE OCT_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
   add_test(NAME windows_hardware COMMAND oct_windows_hardware_test)
+endif()
+
+# The platform-neutral half of oct_gui_win32: field parsing, status text,
+# drawing geometry, and the bounded worker-to-UI mailbox. No Windows header,
+# so it tests on every host. tests/ is git-ignored, so the target exists only
+# where the source does.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_win32_gui_model.cpp")
+  find_package(Threads REQUIRED)
+  add_executable(oct_win32_gui_model_test
+    tests/test_win32_gui_model.cpp
+    apps/oct_win32_gui_model.cpp
+  )
+  target_include_directories(oct_win32_gui_model_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/apps)
+  target_link_libraries(oct_win32_gui_model_test PRIVATE oct_core oct_warnings Threads::Threads)
+  add_test(NAME win32_gui_model COMMAND oct_win32_gui_model_test)
 endif()
 
 add_executable(oct_preview_test tests/test_oct_preview.cpp)

@@ -324,6 +324,27 @@ void testCaptureConfiguration() {
     CHECK(plan.activeLines < oct::scanCycleSamples(scan));
 }
 
+// The diagnostics deadline is one physical B-scan period: OctSession uses
+// 1000 / nominalBScanRateHz(config), and that rate counts lead-in, active,
+// and flyback lines at the declared A-line rate.
+void testBScanDeadline() {
+    oct::OctSessionConfig config = testedConfig();
+    CHECK(config.aLineRateHz == 250000.0);
+    CHECK(config.leadInSamples == 0);
+
+    // 1024 active + 0 lead-in + 150 flyback = 1174 lines at 250 kHz.
+    CHECK(std::fabs(1000.0 / oct::nominalBScanRateHz(config) - 4.696) < 1e-9);
+
+    // Lead-in lengthens the period too: 40 + 1024 + 150 = 1214 lines.
+    config.leadInSamples = 40;
+    CHECK(std::fabs(1000.0 / oct::nominalBScanRateHz(config) - 4.856) < 1e-9);
+
+    // Halving the declared A-line rate doubles the deadline.
+    config.leadInSamples = 0;
+    config.aLineRateHz = 125000.0;
+    CHECK(std::fabs(1000.0 / oct::nominalBScanRateHz(config) - 9.392) < 1e-9);
+}
+
 // The lead-in reaches acquisition geometry, the processing view and the raw
 // capture, without touching what is reconstructed.
 void testLeadInConfiguration() {
@@ -744,6 +765,7 @@ int main() {
     testAcquisitionGeometryEnforced();
     testVolumeConfiguration();
     testCaptureConfiguration();
+    testBScanDeadline();
     testLeadInConfiguration();
     testScanOffsetConfiguration();
     testActiveViewAndCaptureOffset();

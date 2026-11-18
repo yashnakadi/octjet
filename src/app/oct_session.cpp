@@ -117,7 +117,7 @@ OctSession::OctSession(const OctSessionConfig& config)
     droppedFrames_(0),
     runProcessingSumMs_(0.0),
     runProcessingMaxMs_(0.0),
-    runDeadlineMisses_(0),
+    runDeadlineExceedances_(0),
     previewsGenerated_(0),
     diagnostics_(),
     intervalStart_() {
@@ -243,8 +243,12 @@ void OctSession::run() {
     log(OctLogLevel::Info, "physical B-scan rate: " + toString(nominalBScanRateHz_, 1) + " Hz");
     // A target, not a guarantee: the achieved rate cannot exceed the B-scan
     // rate, and a busy display path lowers it further.
-    log(OctLogLevel::Info, "preview target: " + toString(config_.previewRateHz, 1) + " Hz (" +
-        toString(previewScheduler.effectivePreviewRateHz(), 1) + " Hz effective)");
+    if (previewCallback_) {
+        log(OctLogLevel::Info, "preview target: " + toString(config_.previewRateHz, 1) + " Hz (" +
+            toString(previewScheduler.effectivePreviewRateHz(), 1) + " Hz effective)");
+    } else {
+        log(OctLogLevel::Info, "preview disabled: no preview callback, so no preview conversion or download");
+    }
 
     log(OctLogLevel::Info, "dma buffers: " + std::to_string(source.bufferCount()));
     log(OctLogLevel::Info, "frame bytes: " + std::to_string(source.frameBytes()));
@@ -312,7 +316,7 @@ void OctSession::run() {
                 ? 0.0
                 : runProcessingSumMs_ / static_cast<double>(processedFrames_);
             stats.runProcessingMaxMs = runProcessingMaxMs_;
-            stats.runDeadlineMisses = runDeadlineMisses_;
+            stats.runDeadlineExceedances = runDeadlineExceedances_;
             stats.previewsGenerated = previewsGenerated_;
             stats.nominalBScanRateHz = nominalBScanRateHz_;
             stats.deadlineMs = 1000.0 / nominalBScanRateHz_;
@@ -429,9 +433,9 @@ void OctSession::run() {
 
         const auto processingStart = std::chrono::steady_clock::now();
         pipeline.processToDevice(activeFrame, generatePreview);
-        // processToDevice synchronizes the GPU. Capture reconstruction
-        // completion before any optional preview download so end-to-end means
-        // frame-ready to reconstructed B-scan, independent of the frontend.
+        // processToDevice synchronizes the GPU. Reconstruction completion is
+        // taken before any optional preview download, so the service latency
+        // is frame-ready to reconstructed B-scan whatever the frontend.
         const auto reconstructionEnd = std::chrono::steady_clock::now();
 
         double previewDownloadMs = 0.0;
@@ -447,14 +451,14 @@ void OctSession::run() {
         const auto processingEnd = std::chrono::steady_clock::now();
         const double processingMs =
             std::chrono::duration<double, std::milli>(processingEnd - processingStart).count();
-        const double endToEndMs = std::chrono::duration<double, std::milli>(
+        const double serviceLatencyMs = std::chrono::duration<double, std::milli>(
             reconstructionEnd - acquired.frameReadyAt).count();
         const double deadlineMs = 1000.0 / nominalBScanRateHz_;
-        const bool deadlineMiss = endToEndMs > deadlineMs;
+        const bool deadlineExceeded = serviceLatencyMs > deadlineMs;
 
         processedFrames_++;
-        if (deadlineMiss) {
-            runDeadlineMisses_++;
+        if (deadlineExceeded) {
+            runDeadlineExceedances_++;
         }
 
         runProcessingSumMs_ += processingMs;
@@ -467,7 +471,7 @@ void OctSession::run() {
         // same frame count.
         const OctPipelineTiming& timing = pipeline.lastTiming();
         diagnostics_.addFrame(processingMs, acquired.stagingMs, acquired.uploadMs,
-            endToEndMs, deadlineMiss, timing.backgroundMs, timing.spectralPreprocessingMs,
+            serviceLatencyMs, deadlineExceeded, timing.backgroundMs, timing.spectralPreprocessingMs,
             timing.fftMs, timing.imageFormationMs);
 
         if (timing.previewGenerated) {

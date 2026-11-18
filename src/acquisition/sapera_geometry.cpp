@@ -202,8 +202,8 @@ void SaperaBufferRing::failLocked(const std::string& reason) {
 
 void SaperaBufferRing::onFrameFilled(std::size_t bufferIndex) noexcept {
     // Capture the notification time before taking the queue lock. This is the
-    // common T0 for Windows end-to-end latency and includes any time the frame
-    // subsequently spends waiting for the worker thread.
+    // frame-ready timestamp for the Windows service latency, so that latency
+    // includes any time the frame then spends waiting for the worker thread.
     const std::chrono::steady_clock::time_point frameReadyAt =
         std::chrono::steady_clock::now();
 

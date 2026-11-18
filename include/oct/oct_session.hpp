@@ -125,7 +125,8 @@ struct OctSessionStats {
     std::uint64_t droppedFrames = 0;
     double runProcessingMeanMs = 0.0;
     double runProcessingMaxMs = 0.0;
-    std::uint64_t runDeadlineMisses = 0;
+    // Whole-run count of deadline exceedances; never reset by a report.
+    std::uint64_t runDeadlineExceedances = 0;
 
     // Frames this report covers. kDiagnosticsEveryNthFrame for a normal
     // report, fewer for the partial one at shutdown.
@@ -139,32 +140,42 @@ struct OctSessionStats {
     double processingP95Ms = 0.0;
     double processingP99Ms = 0.0;
 
-    // Frame-complete notification to CUDA-input readiness. On Windows this
-    // includes callback queueing, validation, any pinned staging copy, and the
-    // host-to-device transfer. On Jetson it is the zero-copy handoff.
+    // Frame-ready timestamp to CUDA-input readiness. On Windows this includes
+    // waiting in the filled-buffer queue, the 10-bit sample check, any pinned
+    // staging copy, and the host-to-device transfer. On the Jetson it is the
+    // zero-copy handoff, and a frame that was already queued is timestamped
+    // only when the worker first looks, so its queueing time is not included.
     double stagingMeanMs = 0.0;
     double stagingMaxMs = 0.0;
     double stagingP95Ms = 0.0;
     double stagingP99Ms = 0.0;
 
-    // Host staging copy (when required) plus host-to-device cudaMemcpy. This
-    // is zero/not-applicable for the Jetson zero-copy acquisition path.
+    // Host staging copy (when required) plus host-to-device cudaMemcpy. Not
+    // applicable on the Jetson zero-copy path, where it is always reported as
+    // 0: that is not a measured transfer.
     double uploadMeanMs = 0.0;
     double uploadMaxMs = 0.0;
     double uploadP95Ms = 0.0;
     double uploadP99Ms = 0.0;
 
-    // Frame-complete notification to synchronized reconstruction completion.
-    // Camera acquisition/waiting and preview work are excluded.
-    double endToEndMeanMs = 0.0;
-    double endToEndMaxMs = 0.0;
-    double endToEndP95Ms = 0.0;
-    double endToEndP99Ms = 0.0;
+    // Post-acquisition reconstruction service latency: the frame-ready
+    // timestamp to the return of the synchronized full-resolution
+    // reconstruction. Excludes waiting for the camera, exposure and readout,
+    // and the preview download; it is not optical-sample-to-image latency.
+    double serviceLatencyMeanMs = 0.0;
+    double serviceLatencyMaxMs = 0.0;
+    double serviceLatencyP95Ms = 0.0;
+    double serviceLatencyP99Ms = 0.0;
 
-    // One physical B-scan period is the real-time deadline.
+    // One physical B-scan period (lead-in + active + flyback lines at the
+    // declared A-line rate). A frame whose service latency is strictly greater
+    // is a deadline exceedance; buffering means it is not necessarily a lost
+    // frame, which only a frame-ID gap reports.
     double deadlineMs = 0.0;
-    std::uint64_t intervalDeadlineMisses = 0;
+    std::uint64_t intervalDeadlineExceedances = 0;
     // Successfully processed frames divided by this interval's wall time.
+    // Interval-only, like every percentile in this struct: interval P95/P99
+    // cannot be combined into a whole-run percentile.
     double achievedBScanRateHz = 0.0;
 
     double backgroundMeanMs = 0.0;
@@ -232,8 +243,8 @@ private:
     std::vector<double> processingSamplesMs_;
     std::vector<double> stagingSamplesMs_;
     std::vector<double> uploadSamplesMs_;
-    std::vector<double> endToEndSamplesMs_;
-    std::uint64_t deadlineMisses_;
+    std::vector<double> serviceLatencySamplesMs_;
+    std::uint64_t deadlineExceedances_;
 
     double backgroundSumMs_;
     double spectralPreprocessingSumMs_;
@@ -261,8 +272,8 @@ public:
 
     // One processed B-scan: service latencies, deadline result, and GPU stage
     // times. Every sample vector therefore has exactly the same frame count.
-    void addFrame(double processingMs, double stagingMs, double uploadMs, double endToEndMs,
-        bool deadlineMiss, double backgroundMs, double spectralPreprocessingMs,
+    void addFrame(double processingMs, double stagingMs, double uploadMs, double serviceLatencyMs,
+        bool deadlineExceeded, double backgroundMs, double spectralPreprocessingMs,
         double fftMs, double imageFormationMs);
 
     // The GPU preview conversion of one previewed B-scan.
@@ -331,7 +342,7 @@ private:
     std::uint64_t droppedFrames_;
     double runProcessingSumMs_;
     double runProcessingMaxMs_;
-    std::uint64_t runDeadlineMisses_;
+    std::uint64_t runDeadlineExceedances_;
     std::uint64_t previewsGenerated_;
 
     // The current interval. Reset after every report.
