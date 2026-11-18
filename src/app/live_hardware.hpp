@@ -53,6 +53,11 @@ constexpr std::uint32_t kLiveFirstFrameId = kSaperaFirstFrameId;
 
 constexpr const char* kLiveAcquisitionName = "Sapera";
 
+// How the session's A-line rate reaches the hardware, for the start log.
+constexpr const char* kLiveALineRateNote =
+    "programmed as the Sapera internal line-trigger frequency, which the strobe carries to the NI "
+    "sample clock; verify it on the NI input";
+
 constexpr const char* kLiveHardwareConfigVariable = "OCT_HARDWARE_CONFIG";
 
 struct LiveHardwareSettings {
@@ -81,18 +86,49 @@ inline std::string describeLiveHardware(const LiveHardwareSettings& settings) {
         c.daqmx.counterSource;
 }
 
+// The session's A-line rate (OctSessionConfig::aLineRateHz, Hz) is the one
+// rate for both devices: the Sapera internal line-trigger frequency, which
+// clocks the NI tasks through the strobe, and the rate DAQmx is told to
+// expect. It is also what the B-scan rate, preview schedule, and deadline
+// are derived from.
 inline LiveScanController makeLiveScanController(const LiveHardwareSettings& settings,
     const OctSessionConfig& config, const GalvoScanParameters& scan, std::size_t /*samplesPerVolume*/,
     const std::vector<double>& xWaveform, const std::vector<double>& yWaveform) {
-    // DAQmx is told to expect edges no faster than the declared camera rate.
+    // The scan controller is created first, so the rate Sapera will be given
+    // is checked here, before any DAQmx task exists.
+    (void)saperaLineTriggerFrequencyHz(config.aLineRateHz);
+
+    // An external clock: DAQmx expects edges no faster than this rate; it
+    // does not generate it.
     return NiDaqmxScanController(settings.config.daqmx, scan, xWaveform, yWaveform, config.aLineRateHz);
 }
 
 inline LiveFrameSource makeLiveFrameSource(const LiveHardwareSettings& settings,
     const OctSessionConfig& config, const GalvoScanParameters& scan, FrameDimensions /*acquisitionDims*/) {
     // Gated lines only: lead-in + active. The active view still starts at
-    // row leadInSamples.
-    return SaperaFrameSource(settings.config.sapera, saperaFrameDimensions(scan, config.spectralSamples));
+    // row leadInSamples. The line trigger is programmed to the A-line rate.
+    return SaperaFrameSource(settings.config.sapera, saperaFrameDimensions(scan, config.spectralSamples),
+        config.aLineRateHz);
+}
+
+// The programmed line-trigger frequency and its read-back, for the session
+// log. `warning` is set when the read-back differs from the request or is
+// unavailable.
+inline std::string describeLiveFrameSource(const LiveFrameSource& source, bool& warning) {
+    const std::int32_t requested = source.lineTriggerRequestedHz();
+    const bool available = source.lineTriggerReadBackAvailable();
+    const std::int32_t readBack = source.lineTriggerReadBackHz();
+    warning = !available ||
+        classifySaperaLineTriggerReadback(requested, readBack) != SaperaLineTriggerReadback::Exact;
+    return describeSaperaLineTrigger(requested, available, readBack);
+}
+
+// The A-line rate recorded in raw-capture metadata: the line-trigger
+// frequency the board reported, or the programmed one if it could not be
+// read back.
+inline double liveRecordedALineRateHz(const LiveFrameSource& source) {
+    return static_cast<double>(source.lineTriggerReadBackAvailable() ? source.lineTriggerReadBackHz()
+                                                                    : source.lineTriggerRequestedHz());
 }
 
 // The Sapera buffer the engine holds; `frame` is the GPU copy of it.
@@ -123,6 +159,10 @@ constexpr std::uint32_t kLiveFirstFrameId = 0;
 
 constexpr const char* kLiveAcquisitionName = "BitFlow";
 
+// The engine does not program the camera: this rate is what the operator
+// says the camera was set to with SimpleCom (w tper / w tint).
+constexpr const char* kLiveALineRateNote = "declared; configure camera externally";
+
 // Nothing to load: the Jetson hardware is found by the drivers.
 struct LiveHardwareSettings {};
 
@@ -143,6 +183,17 @@ inline LiveScanController makeLiveScanController(const LiveHardwareSettings&, co
 inline LiveFrameSource makeLiveFrameSource(const LiveHardwareSettings&, const OctSessionConfig&,
     const GalvoScanParameters&, FrameDimensions acquisitionDims) {
     return BitFlowFrameSource(0, acquisitionDims);
+}
+
+// Nothing to add: the camera rate is configured outside the engine.
+inline std::string describeLiveFrameSource(const LiveFrameSource&, bool& warning) {
+    warning = false;
+    return std::string();
+}
+
+// Unknown to the engine, so raw-capture metadata keeps "null".
+inline double liveRecordedALineRateHz(const LiveFrameSource&) {
+    return -1.0;
 }
 
 // The BitFlow DMA buffer is cudaHostAlloc memory shared by the Orin's CPU and

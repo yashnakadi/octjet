@@ -234,11 +234,21 @@ void OctSession::run() {
         toString(galvoYPosition(scan, config_.yStepsPerVolume - 1)) + " V (offset " +
         toString(config_.yOffsetVolts) + " V)");
 
-    // The engine does not program the camera: this rate is what the operator
-    // says the camera was set to with SimpleCom (w tper / w tint). If the two
-    // disagree, every rate derived below is wrong by the same factor.
+    // On the Jetson the engine does not program the camera: this rate is what
+    // the operator says the camera was set to with SimpleCom (w tper / w tint).
+    // On the Windows workstation it has just been programmed as the Sapera
+    // internal line-trigger frequency (see live_hardware.hpp). Either way, if
+    // it disagrees with the physical clock, every rate derived below is wrong
+    // by the same factor.
     log(OctLogLevel::Info, "camera A-line rate: " + toString(config_.aLineRateHz / 1000.0, 1) +
-        " kHz (declared; configure camera externally)");
+        " kHz (" + std::string(kLiveALineRateNote) + ")");
+    {
+        bool lineTriggerWarning = false;
+        const std::string lineTrigger = describeLiveFrameSource(source, lineTriggerWarning);
+        if (!lineTrigger.empty()) {
+            log(lineTriggerWarning ? OctLogLevel::Warning : OctLogLevel::Info, lineTrigger);
+        }
+    }
     // The physical frame height is already in the scan line above.
     log(OctLogLevel::Info, "physical B-scan rate: " + toString(nominalBScanRateHz_, 1) + " Hz");
     // A target, not a guarantee: the achieved rate cannot exceed the B-scan
@@ -572,6 +582,9 @@ void OctSession::run() {
         // BitFlow, the gated lead-in + active lines from Sapera.
         metadata.physicalALinesPerCameraFrame = source.dimensions().aLines;
         metadata.cameraBitDepth = kBitFlowBitsPerPixel;
+        // The programmed line-trigger frequency on Windows; unknown (null) on
+        // the Jetson, where the camera rate is configured outside the engine.
+        metadata.cameraALineRateHz = liveRecordedALineRateHz(source);
         metadata.xMinVolts = config_.xMinVolts;
         metadata.xMaxVolts = config_.xMaxVolts;
         metadata.yAmplitudeVolts = config_.yAmplitudeVolts;

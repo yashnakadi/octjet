@@ -684,6 +684,25 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_hardware.cpp")
   add_test(NAME windows_hardware COMMAND oct_windows_hardware_test)
 endif()
 
+# The Windows hardware factories in src/app/live_hardware.hpp: the session's
+# A-line rate reaching both the Sapera line trigger and the NI-DAQmx clock.
+# The vendor adapters' constructors are recording stand-ins defined in the
+# test, so it needs no Sapera, NI-DAQmx, or Windows. tests/ is git-ignored, so
+# the target exists only where the source does.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_live_hardware.cpp")
+  add_executable(oct_windows_live_hardware_test
+    tests/test_windows_live_hardware.cpp
+    apps/oct_win32_gui_model.cpp
+  )
+  target_include_directories(oct_windows_live_hardware_test
+    PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/app
+      ${CMAKE_CURRENT_SOURCE_DIR}/apps
+  )
+  target_link_libraries(oct_windows_live_hardware_test PRIVATE oct_windows_support oct_core oct_warnings)
+  add_test(NAME windows_live_hardware COMMAND oct_windows_live_hardware_test)
+endif()
+
 # The platform-neutral half of oct_gui_win32: field parsing, status text,
 # drawing geometry, and the bounded worker-to-UI mailbox. No Windows header,
 # so it tests on every host. tests/ is git-ignored, so the target exists only

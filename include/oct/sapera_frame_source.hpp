@@ -47,11 +47,14 @@ private:
     std::unique_ptr<Impl> impl_;
 
 public:
-    // Opens the acquisition from the .ccf, sets the crop to `dims`, checks
-    // that the frames are Mono16 with a 10-bit pixel depth, creates the
-    // buffer ring and the device frame, and leaves the strobe (the NI sample
-    // clock) off. Throws before anything is started if any of that fails.
-    SaperaFrameSource(const SaperaSourceConfig& config, FrameDimensions dims);
+    // Opens the acquisition from the .ccf, sets the crop to `dims`, programs
+    // the internal line-trigger frequency to `lineTriggerRateHz` (the
+    // session's A-line rate, in Hz), checks that the frames are Mono16 with a
+    // 10-bit pixel depth, creates the buffer ring and the device frame, and
+    // leaves the strobe (the NI sample clock) off. The rate is validated
+    // (saperaLineTriggerFrequencyHz) before any hardware is opened. Throws
+    // before anything is started if any of that fails.
+    SaperaFrameSource(const SaperaSourceConfig& config, FrameDimensions dims, double lineTriggerRateHz);
     ~SaperaFrameSource();
     SaperaFrameSource(const SaperaFrameSource&) = delete;
     SaperaFrameSource& operator=(const SaperaFrameSource&) = delete;
@@ -61,6 +64,13 @@ public:
     FrameDimensions dimensions() const noexcept;
     std::size_t bufferCount() const noexcept;
     std::size_t frameBytes() const noexcept;
+
+    // The internal line-trigger frequency that was programmed, in whole Hz,
+    // and what Sapera reported when it was read back. A read-back confirms
+    // the board's setting, not the frequency measured on the NI input.
+    std::int32_t lineTriggerRequestedHz() const noexcept;
+    bool lineTriggerReadBackAvailable() const noexcept;
+    std::int32_t lineTriggerReadBackHz() const noexcept;
 
     // Starts the transfer, then enables the strobe, whose first edge starts
     // the already-armed NI AO and gate tasks.

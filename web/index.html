@@ -202,10 +202,13 @@
                             <label for="cfg-aLineRateKHz">A-line rate (kHz)</label>
                             <input id="cfg-aLineRateKHz" type="number" min="0.001" step="any"
                                    data-config="aLineRateKHz" data-kind="number">
-                            <p class="hint">Describes the camera rate already configured externally
-                                with BitFlow SimpleCom (<code>w tper</code> / <code>w tint</code>).
-                                This field does not program the camera; it only tells the engine
-                                what to derive the B-scan rate from.</p>
+                            <p class="hint">On the Jetson: describes the camera rate already
+                                configured externally with BitFlow SimpleCom (<code>w tper</code> /
+                                <code>w tint</code>); this field does not program the camera. On the
+                                Windows workstation: programs the Sapera internal line-trigger
+                                frequency (whole hertz) that clocks the NI galvo output through
+                                <code>/Dev1/PFI8</code>. Either way the engine derives the B-scan rate
+                                from it.</p>
                         </div>
 
                         <div class="field">

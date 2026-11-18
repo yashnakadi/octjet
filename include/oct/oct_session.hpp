@@ -21,7 +21,9 @@
 
 namespace oct {
 
-// The camera A-line rate the engine assumes. It is configured externally.
+// The default A-line rate, in Hz. On the Jetson the camera rate is configured
+// externally and this only declares it; on the Windows workstation the
+// session programs it as the Sapera internal line-trigger frequency.
 constexpr double kDefaultALineRateHz = 250000.0;
 
 // Successfully processed B-scans per diagnostics report. Every complete

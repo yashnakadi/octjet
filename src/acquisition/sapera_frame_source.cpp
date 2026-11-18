@@ -43,6 +43,17 @@ int readAcquisitionParameter(SapAcquisition& acquisition, int parameter, const c
     return value;
 }
 
+// For a parameter whose read-back is informative but not essential: false,
+// rather than an exception, when Sapera cannot report it.
+bool tryReadAcquisitionParameter(SapAcquisition& acquisition, int parameter, int& value) {
+    int read = 0;
+    if (!acquisition.GetParameter(parameter, &read)) {
+        return false;
+    }
+    value = read;
+    return true;
+}
+
 void writeAcquisitionParameter(SapAcquisition& acquisition, int parameter, int value, const char* name) {
     if (!acquisition.SetParameter(parameter, value, TRUE)) {
         throwSapera(std::string("SapAcquisition::SetParameter(") + name + ", " + std::to_string(value) + ")");
@@ -98,6 +109,12 @@ struct SaperaFrameSource::Impl {
     double uploadSumMs;
     double uploadMaxMs;
 
+    // The internal line-trigger frequency: the session's A-line rate in
+    // whole Hz, and Sapera's read-back of it.
+    std::int32_t lineTriggerRequestedHz;
+    bool lineTriggerReadBackAvailable;
+    std::int32_t lineTriggerReadBackHz;
+
     Impl(const SaperaSourceConfig& sourceConfig, FrameDimensions frameDims)
         : config(sourceConfig),
         dims(frameDims),
@@ -113,7 +130,10 @@ struct SaperaFrameSource::Impl {
         heldIndex(0),
         delivered(0),
         uploadSumMs(0.0),
-        uploadMaxMs(0.0) {}
+        uploadMaxMs(0.0),
+        lineTriggerRequestedHz(0),
+        lineTriggerReadBackAvailable(false),
+        lineTriggerReadBackHz(0) {}
 
     // Runs on Sapera's callback thread. Never throws into Sapera.
     static void onTransfer(SapXferCallbackInfo* info);
@@ -249,13 +269,16 @@ void SaperaFrameSource::Impl::releaseEverything() noexcept {
     }
 }
 
-SaperaFrameSource::SaperaFrameSource(const SaperaSourceConfig& config, FrameDimensions dims)
+SaperaFrameSource::SaperaFrameSource(const SaperaSourceConfig& config, FrameDimensions dims,
+    double lineTriggerRateHz)
     : impl_(new Impl(config, dims)) {
     Impl& s = *impl_;
 
-    // Everything that can be checked without hardware is checked first.
+    // Everything that can be checked without hardware is checked first,
+    // including the A-line rate as Sapera's whole-hertz frequency.
     validateSaperaSourceConfig(config);
     validateSaperaFrameDimensions(dims);
+    s.lineTriggerRequestedHz = saperaLineTriggerFrequencyHz(lineTriggerRateHz);
     s.frameBytes = dims.byteCount();
 
     if (dims.aLines > static_cast<std::size_t>(INT_MAX)) {
@@ -289,6 +312,29 @@ SaperaFrameSource::SaperaFrameSource(const SaperaSourceConfig& config, FrameDime
             static_cast<int>(dims.spectralSamples), "CROP_WIDTH");
         writeAcquisitionParameter(*s.acquisition, CORACQ_PRM_CROP_HEIGHT,
             static_cast<int>(dims.aLines), "CROP_HEIGHT");
+
+        try {
+            writeAcquisitionParameter(*s.acquisition, CORACQ_PRM_INT_LINE_TRIGGER_FREQ,
+                static_cast<int>(s.lineTriggerRequestedHz), "INT_LINE_TRIGGER_FREQ");
+        } catch (const ProcessingError& e) {
+            throw ProcessingError(std::string(e.what()) + ". The A-line rate " +
+                std::to_string(s.lineTriggerRequestedHz) + " Hz was rejected as the internal line-trigger "
+                "frequency; check the rate against the frame grabber's supported range and the .ccf");
+        }
+
+        // Read back to confirm what the board accepted. A value that differs
+        // by more than kSaperaLineTriggerReadbackTolerance refuses the run.
+        int readBackHz = 0;
+        if (tryReadAcquisitionParameter(*s.acquisition, CORACQ_PRM_INT_LINE_TRIGGER_FREQ, readBackHz)) {
+            s.lineTriggerReadBackAvailable = true;
+            s.lineTriggerReadBackHz = static_cast<std::int32_t>(readBackHz);
+            if (classifySaperaLineTriggerReadback(s.lineTriggerRequestedHz, s.lineTriggerReadBackHz) ==
+                SaperaLineTriggerReadback::Mismatch) {
+                throw ProcessingError(describeSaperaLineTrigger(s.lineTriggerRequestedHz, true,
+                    s.lineTriggerReadBackHz) + ". Refusing to run with a line rate other than the one the B-scan "
+                    "rate and the NI sample clock assume");
+            }
+        }
 
         const int pixelDepth = readAcquisitionParameter(*s.acquisition, CORACQ_PRM_PIXEL_DEPTH, "PIXEL_DEPTH");
 
@@ -399,6 +445,18 @@ std::size_t SaperaFrameSource::bufferCount() const noexcept {
 
 std::size_t SaperaFrameSource::frameBytes() const noexcept {
     return impl_->frameBytes;
+}
+
+std::int32_t SaperaFrameSource::lineTriggerRequestedHz() const noexcept {
+    return impl_->lineTriggerRequestedHz;
+}
+
+bool SaperaFrameSource::lineTriggerReadBackAvailable() const noexcept {
+    return impl_->lineTriggerReadBackAvailable;
+}
+
+std::int32_t SaperaFrameSource::lineTriggerReadBackHz() const noexcept {
+    return impl_->lineTriggerReadBackHz;
 }
 
 void SaperaFrameSource::start() {

@@ -2,9 +2,23 @@
 
 #include "oct/bitflow_geometry.hpp"
 
+#include <cmath>
+#include <cstdio>
 #include <string>
 
 namespace oct {
+
+namespace {
+
+// A rate as typed, without the six trailing zeros std::to_string adds:
+// "125000", "125000.5", "nan", "inf".
+std::string formatRateHz(double hz) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "%.10g", hz);
+    return std::string(text);
+}
+
+} // namespace
 
 void validateSaperaSourceConfig(const SaperaSourceConfig& config) {
     if (config.serverName.empty()) {
@@ -54,6 +68,76 @@ void validateSaperaFrameDimensions(const FrameDimensions& dims) {
     } catch (const FrameError& e) {
         throw ProcessingError(std::string("Sapera frame size is unusable: ") + e.what());
     }
+}
+
+std::int32_t saperaLineTriggerFrequencyHz(double requestedHz) {
+    const std::string requested = formatRateHz(requestedHz);
+
+    if (!std::isfinite(requestedHz)) {
+        throw ProcessingError("the A-line rate programmed as the Sapera internal line-trigger frequency must be "
+            "finite, got " + requested);
+    }
+
+    if (!(requestedHz > 0.0)) {
+        throw ProcessingError("the A-line rate programmed as the Sapera internal line-trigger frequency must be "
+            "greater than zero, got " + requested + " Hz");
+    }
+
+    if (requestedHz > static_cast<double>(kSaperaMaximumLineTriggerHz) + 0.5) {
+        throw ProcessingError("the A-line rate " + requested + " Hz does not fit the Sapera internal line-trigger "
+            "frequency, a whole number of hertz from " + std::to_string(kSaperaMinimumLineTriggerHz) + " to " +
+            std::to_string(kSaperaMaximumLineTriggerHz));
+    }
+
+    const double wholeHz = std::round(requestedHz);
+    if (std::fabs(requestedHz - wholeHz) > kSaperaLineTriggerWholeHzTolerance) {
+        throw ProcessingError("the A-line rate " + requested + " Hz is not a whole number of hertz; the Sapera "
+            "internal line-trigger frequency is set in whole hertz (for example 125 kHz = 125000 Hz). Enter a "
+            "rate that is a whole number of hertz");
+    }
+
+    if (wholeHz < static_cast<double>(kSaperaMinimumLineTriggerHz) ||
+        wholeHz > static_cast<double>(kSaperaMaximumLineTriggerHz)) {
+        throw ProcessingError("the A-line rate " + requested + " Hz does not fit the Sapera internal line-trigger "
+            "frequency, a whole number of hertz from " + std::to_string(kSaperaMinimumLineTriggerHz) + " to " +
+            std::to_string(kSaperaMaximumLineTriggerHz));
+    }
+
+    return static_cast<std::int32_t>(wholeHz);
+}
+
+SaperaLineTriggerReadback classifySaperaLineTriggerReadback(std::int32_t requestedHz, std::int32_t readBackHz) {
+    if (readBackHz == requestedHz) {
+        return SaperaLineTriggerReadback::Exact;
+    }
+
+    const double requested = static_cast<double>(requestedHz);
+    const double difference = std::fabs(static_cast<double>(readBackHz) - requested);
+    if (requested > 0.0 && difference <= kSaperaLineTriggerReadbackTolerance * requested) {
+        return SaperaLineTriggerReadback::Close;
+    }
+    return SaperaLineTriggerReadback::Mismatch;
+}
+
+std::string describeSaperaLineTrigger(std::int32_t requestedHz, bool readBackAvailable, std::int32_t readBackHz) {
+    std::string text = "Sapera internal line-trigger frequency: requested " + std::to_string(requestedHz) + " Hz";
+    if (!readBackAvailable) {
+        return text + ", could not be read back. Verify the frequency on the NI sample-clock input";
+    }
+
+    text += ", read back " + std::to_string(readBackHz) + " Hz";
+    switch (classifySaperaLineTriggerReadback(requestedHz, readBackHz)) {
+    case SaperaLineTriggerReadback::Exact:
+        break;
+    case SaperaLineTriggerReadback::Close:
+        text += " (differs from the request; the B-scan rate, deadline, and NI expected clock rate use the "
+            "requested value)";
+        break;
+    case SaperaLineTriggerReadback::Mismatch:
+        text += " (does not match the request)";
+        break;
+    }
+    return text + ". The read-back confirms the board setting, not the measured signal on the NI input";
 }
 
 void validateSaperaBufferGeometry(const FrameDimensions& expected, const SaperaBufferGeometry& actual) {

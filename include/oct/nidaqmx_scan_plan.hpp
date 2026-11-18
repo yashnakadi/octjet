@@ -69,8 +69,9 @@ struct NiDaqmxScanPlan {
     std::uint32_t gateLowTicks = 0;
     std::uint32_t gateInitialDelayTicks = 0;
 
-    // Fastest external sample clock DAQmx is told to expect: the declared
-    // camera A-line rate.
+    // Fastest external sample clock DAQmx is told to expect: the session's
+    // A-line rate, the same value programmed as the Sapera internal
+    // line-trigger frequency that drives the clock through the strobe.
     double maximumClockRateHz = 0.0;
 };
 

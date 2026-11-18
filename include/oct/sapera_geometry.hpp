@@ -48,6 +48,50 @@ FrameDimensions saperaFrameDimensions(const GalvoScanParameters& scan, std::size
 // least one line, and a byte count that fits std::size_t.
 void validateSaperaFrameDimensions(const FrameDimensions& dims);
 
+// --- Internal line-trigger frequency -----------------------------------------
+//
+// On the workstation the session's A-line rate (OctSessionConfig::aLineRateHz,
+// in Hz) is programmed as the acquisition's internal line-trigger frequency. The line
+// trigger is what the strobe carries to the NI sample clock, so this, not the
+// camera's own settings, sets the galvo output rate.
+//
+// The parameter is written through SapAcquisition::SetParameter's int
+// overload, as a whole number of hertz, and the .ccf files store "Internal Line Trigger Freq"
+// as an integer (for example 114155).
+
+// Whole hertz in a 32-bit int.
+constexpr std::int32_t kSaperaMinimumLineTriggerHz = 1;
+constexpr std::int32_t kSaperaMaximumLineTriggerHz = INT32_MAX;
+
+// How far a rate may be from a whole number of hertz and still count as that
+// whole number: floating-point noise from a kHz entry (114.155 kHz becomes
+// 114155.00000000001 Hz), never a real fraction of a hertz.
+constexpr double kSaperaLineTriggerWholeHzTolerance = 1e-6;
+
+// The requested rate as Sapera's whole-hertz int. Throws ProcessingError for
+// a rate that is not finite, not positive, materially fractional, or larger
+// than an int, naming the requested value and the accepted representation.
+// Touches no hardware.
+std::int32_t saperaLineTriggerFrequencyHz(double requestedHz);
+
+// A read-back frequency this far from the requested one, relative, is only
+// warned about; further away, the run is refused, because the NI sample
+// clock, the B-scan rate, and the deadline would all assume the request.
+constexpr double kSaperaLineTriggerReadbackTolerance = 0.001;
+
+enum class SaperaLineTriggerReadback {
+    Exact,      // read back exactly as requested
+    Close,      // differs, within kSaperaLineTriggerReadbackTolerance: warn
+    Mismatch    // differs by more: refuse
+};
+
+SaperaLineTriggerReadback classifySaperaLineTriggerReadback(std::int32_t requestedHz, std::int32_t readBackHz);
+
+// One line for the session log: the requested and read-back frequencies, and
+// that a read-back confirms the board's setting, not the signal on the NI
+// input.
+std::string describeSaperaLineTrigger(std::int32_t requestedHz, bool readBackAvailable, std::int32_t readBackHz);
+
 // What the adapter reads back from Sapera after creating the acquisition and
 // its buffers.
 struct SaperaBufferGeometry {

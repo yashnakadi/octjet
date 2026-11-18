@@ -111,11 +111,21 @@ void OctMainWindow::buildUi() {
 
     configLayout->addRow(QStringLiteral("Spectral samples:"), spectralSamplesEdit_);
     configLayout->addRow(QStringLiteral("Active A-lines:"), activeLinesEdit_);
+#if defined(_WIN32)
+    // A Qt build on the Windows workstation drives Sapera, where the rate is
+    // programmed rather than declared.
+    aLineRateKHzEdit_->setToolTip(QStringLiteral(
+        "On the Windows workstation the value programs the Sapera internal line-trigger "
+        "frequency (whole hertz), which the strobe carries to /Dev1/PFI8, the NI-DAQmx sample "
+        "clock. The same value is used for the B-scan rate and preview schedule, so it must "
+        "match the clock measured on PFI8."));
+#else
     aLineRateKHzEdit_->setToolTip(QStringLiteral(
         "The camera A-line rate you have already configured externally with BitFlow "
         "SimpleCom (w tper / w tint). This field does not program the camera. The engine "
         "uses it only to work out the physical B-scan rate and which B-scans to preview, "
         "so a value that disagrees with the camera makes those figures wrong."));
+#endif
     configLayout->addRow(QStringLiteral("A-line rate (kHz):"), aLineRateKHzEdit_);
     configLayout->addRow(QStringLiteral("C2:"), c2Edit_);
     configLayout->addRow(QStringLiteral("C3:"), c3Edit_);

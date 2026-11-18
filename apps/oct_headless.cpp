@@ -156,6 +156,23 @@ Options parseOptions(int argc, char** argv) {
     return options;
 }
 
+// How the A-line rate reaches the hardware differs by platform.
+#if defined(_WIN32)
+constexpr const char* kALineRateHelp =
+    "--a-line-rate-khz programs the Sapera internal line-trigger frequency,\n"
+    "which the strobe carries to the NI sample clock, so it sets the galvo\n"
+    "output rate. The same value is used for the B-scan rate, the deadline,\n"
+    "the expected NI clock rate, and the reported figures. It must be a whole\n"
+    "number of hertz; verify the clock on /Dev1/PFI8.\n";
+constexpr const char* kALineRateOption = "  --a-line-rate-khz VALUE    A-line rate to program; default 250\n";
+#else
+constexpr const char* kALineRateHelp =
+    "The camera A-line rate is set on the camera, not by this program.\n"
+    "--a-line-rate-khz declares it, for the B-scan rate, the deadline, the\n"
+    "scan output timing, and the reported figures; it must match the camera.\n";
+constexpr const char* kALineRateOption = "  --a-line-rate-khz VALUE    Declared camera A-line rate; default 250\n";
+#endif
+
 void printUsage(const char* executable) {
     std::printf(
         "Usage: %s --calibration PATH [options]\n"
@@ -165,9 +182,7 @@ void printUsage(const char* executable) {
         "marked interval_complete=0 for any remainder. Every percentile in a row\n"
         "covers that row's frames only. Press Ctrl+C for an orderly early stop.\n"
         "\n"
-        "The camera A-line rate is set on the camera, not by this program.\n"
-        "--a-line-rate-khz declares it, for the B-scan rate, the deadline, the\n"
-        "scan output timing, and the reported figures; it must match the camera.\n"
+        "%s"
         "\n"
         "Options:\n"
         "  --calibration PATH         Required: the calibration CSV\n"
@@ -177,7 +192,7 @@ void printUsage(const char* executable) {
         "                             oct_headless_stats.csv. Must not already exist\n"
         "  --spectral-samples N       Default 2048\n"
         "  --active-lines N           Default 1024\n"
-        "  --a-line-rate-khz VALUE    Declared camera A-line rate; default 250\n"
+        "%s"
         "  --c2 VALUE                 Default 0\n"
         "  --c3 VALUE                 Default 0\n"
         "  --x-min VALUE              Default -1.5 V\n"
@@ -190,7 +205,7 @@ void printUsage(const char* executable) {
         "  --lead-in N                Default 0\n"
         "  --flyback N                Default 150\n"
         "  --help                     Show this message\n",
-        executable);
+        executable, kALineRateHelp, kALineRateOption);
 }
 
 const char* stateName(oct::OctSessionState state) {

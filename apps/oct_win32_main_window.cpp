@@ -84,14 +84,17 @@ constexpr int kCaptureRows = 2;
 
 // Tooltips. Static storage: the tooltip control keeps the pointers.
 //
-// The A-line rate text keeps the Qt meaning, worded for the workstation:
-// the rate is a declaration, never sent to the camera.
+// The A-line rate on the workstation, the value is programmed as the Sapera internal line-trigger
+// frequency, which the strobe carries to the NI sample clock. (The Qt oct_gui text describes the
+// Jetson, where the rate is only declared.)
 const wchar_t kALineRateTooltip[] =
-    L"The camera A-line rate you have already configured externally, on the camera itself. "
-    L"This field does not program the camera or change its clock. The engine uses it only to "
-    L"work out the physical B-scan rate, which B-scans to preview, and the sample-clock rate "
-    L"the NI-DAQmx scan output is told to expect, so a value that disagrees with the camera "
-    L"makes those figures wrong.";
+    L"On this workstation the value programs the Sapera internal line-trigger frequency "
+    L"(125 kHz = 125000 Hz, whole hertz). The frame grabber's strobe carries that line trigger "
+    L"to /Dev1/PFI8, the NI-DAQmx sample clock and start trigger, so it sets the galvo output "
+    L"rate. The same value is used for the B-scan rate, the preview schedule, the deadline, and "
+    L"the clock rate NI-DAQmx is told to expect, so it must match the clock measured on PFI8. "
+    L"CommCam may still be needed for compatible camera exposure or integration settings, but "
+    L"oct-engine does not use it to set the NI clock frequency.";
 const wchar_t kXOffsetTooltip[] =
     L"Added to every commanded X voltage, including the lead-in and the flyback. It translates "
     L"the scan centre and leaves its span unchanged, so the active sweep runs from X min + offset "
