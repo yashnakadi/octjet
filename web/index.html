@@ -296,6 +296,32 @@
                         </div>
 
                         <div class="field">
+                            <label for="cfg-volumeIntervalSeconds">Volume interval (s)</label>
+                            <input id="cfg-volumeIntervalSeconds" type="number" min="0" step="any"
+                                   data-config="volumeIntervalSeconds" data-kind="number">
+                            <p class="hint">Minimum time from the end of one saved volume to the start
+                                of the next; 0 saves consecutive volumes. Rounded up to whole volumes:
+                                scanning and the preview continue between saved volumes, which still
+                                start at the first Y step.</p>
+                        </div>
+
+                        <div class="field">
+                            <span class="label">Volume duration (s)</span>
+                            <output id="est-volumeDuration">—</output>
+                        </div>
+                        <div class="field">
+                            <span class="label">Actual volume interval (s)</span>
+                            <output id="est-actualInterval">—</output>
+                        </div>
+                        <div class="field">
+                            <span class="label">Estimated total acquisition duration (s)</span>
+                            <output id="est-totalDuration">—</output>
+                            <p class="hint" id="est-note">From the start of the first saved volume to
+                                the end of the last; excludes the wait for the first volume and file
+                                writing. Calculated by the engine.</p>
+                        </div>
+
+                        <div class="field">
                             <label for="cfg-outputDirectory">Output directory</label>
                             <input id="cfg-outputDirectory" type="text" data-config="outputDirectory"
                                    data-kind="text" spellcheck="false">

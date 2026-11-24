@@ -283,6 +283,12 @@ int main() {
                 startSession(command.config);
                 return;
 
+            case oct::WebCommandType::Estimate:
+                // The engine's own schedule calculation for the form's
+                // current values; no session or hardware is involved.
+                server.publish(oct::webCaptureEstimateMessage(command));
+                return;
+
             case oct::WebCommandType::Stop:
                 stopSession();
                 return;

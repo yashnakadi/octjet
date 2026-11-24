@@ -65,6 +65,11 @@ private:
     HWND flybackSamplesEdit_ = nullptr;
     HWND volumesToSaveEdit_ = nullptr;
     HWND outputDirectoryEdit_ = nullptr;
+    HWND volumeIntervalEdit_ = nullptr;
+
+    HWND volumeDurationValue_ = nullptr;
+    HWND actualIntervalValue_ = nullptr;
+    HWND totalDurationValue_ = nullptr;
 
     HWND browseButton_ = nullptr;
     HWND browseOutputButton_ = nullptr;
@@ -77,7 +82,7 @@ private:
     HWND captureGroup_ = nullptr;
     HWND statusGroup_ = nullptr;
     HWND configLabels_[15] = {};
-    HWND captureLabels_[2] = {};
+    HWND captureLabels_[6] = {};
 
     // Display and status.
     HWND statusLabel_ = nullptr;
@@ -137,6 +142,7 @@ private:
     void onStop();
     void onDispersionEdited();
     void onYStepsChanged();
+    void updateCaptureEstimate();
     void onPreviewReady();
     void onSessionEvents();
     void onStatsReady(const oct::OctSessionStats& stats);

@@ -83,3 +83,6 @@ Makefile
 # Large generated or captured data
 *.raw
 *.dat
+
+# Windows files
+windows-examples/

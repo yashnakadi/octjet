@@ -223,6 +223,17 @@ body {
     color: var(--text-muted);
 }
 
+/* Read-only values the engine calculates (the volume-interval estimate). */
+.field .label {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.field output {
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+}
+
 .field input {
     min-width: 0;
     min-height: 32px;

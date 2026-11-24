@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <limits>
 #include <string>
 #include <vector>
@@ -343,6 +344,56 @@ void testBScanDeadline() {
     config.leadInSamples = 0;
     config.aLineRateHz = 125000.0;
     CHECK(std::fabs(1000.0 / oct::nominalBScanRateHz(config) - 9.392) < 1e-9);
+}
+
+// The volume-interval schedule comes from the configured geometry: lead-in +
+// active + flyback lines at the A-line rate, and Y steps x repeated B-scans.
+void testVolumeIntervalSchedule() {
+    oct::OctSessionConfig config = testedConfig();
+    CHECK(config.volumeIntervalSeconds == 0.0);
+    config.volumesToSave = 3;
+
+    oct::VolumeIntervalSchedule schedule = oct::volumeIntervalScheduleFor(config);
+    CHECK(std::fabs(schedule.bScanDurationSeconds - 0.004696) < 1e-12);
+    CHECK(schedule.bScansPerVolume == 1);
+    CHECK(schedule.skippedVolumesPerInterval == 0);
+    CHECK(std::fabs(schedule.estimatedTotalSeconds - 3.0 * 0.004696) < 1e-12);
+    // 0 s keeps the consecutive capture.
+    CHECK(oct::capturePlanFor(config).skippedBScansPerInterval == 0);
+
+    // 10 Y steps x 4 repeats, with a 40-line lead-in, at 125 kHz:
+    // B-scan = 1214 / 125000 s, volume = 40 B-scans.
+    config.yStepsPerVolume = 10;
+    config.bScansPerYStep = 4;
+    config.leadInSamples = 40;
+    config.xMinVolts = -1.3;
+    config.xMaxVolts = 1.3;
+    config.aLineRateHz = 125000.0;
+    config.volumeIntervalSeconds = 1.0;
+    oct::validateOctSessionConfig(config);
+    schedule = oct::volumeIntervalScheduleFor(config);
+    const double bScan = 1214.0 / 125000.0;
+    const double volume = 40.0 * bScan;   // 0.38848 s
+    CHECK(std::fabs(schedule.bScanDurationSeconds - bScan) < 1e-12);
+    CHECK(schedule.bScansPerVolume == 40);
+    CHECK(std::fabs(schedule.volumeDurationSeconds - volume) < 1e-12);
+    CHECK(schedule.skippedVolumesPerInterval == 3);   // 1.0 / 0.38848 = 2.57
+    CHECK(std::fabs(schedule.actualIntervalSeconds - 3.0 * volume) < 1e-12);
+    CHECK(std::fabs(schedule.estimatedTotalSeconds - (3.0 * volume + 2.0 * 3.0 * volume)) < 1e-9);
+
+    // The capture plan reserves the saved volumes only and counts the rest.
+    const oct::RawCapturePlan plan = oct::capturePlanFor(config);
+    CHECK(plan.targetFrames == 3 * 40);
+    CHECK(plan.skippedVolumesPerInterval == 3);
+    CHECK(plan.skippedBScansPerInterval == 3 * 40);
+
+    // Invalid intervals are refused with the rest of the configuration.
+    for (const double bad : {-1.0, std::numeric_limits<double>::quiet_NaN(),
+             std::numeric_limits<double>::infinity(), 1.0e6}) {
+        oct::OctSessionConfig invalid = testedConfig();
+        invalid.volumeIntervalSeconds = bad;
+        CHECK_THROWS(oct::validateOctSessionConfig(invalid), "volume interval");
+    }
 }
 
 // The lead-in reaches acquisition geometry, the processing view and the raw
@@ -766,6 +817,7 @@ int main() {
     testVolumeConfiguration();
     testCaptureConfiguration();
     testBScanDeadline();
+    testVolumeIntervalSchedule();
     testLeadInConfiguration();
     testScanOffsetConfiguration();
     testActiveViewAndCaptureOffset();

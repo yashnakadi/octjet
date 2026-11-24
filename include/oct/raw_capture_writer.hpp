@@ -3,12 +3,14 @@
 // Writing a completed raw capture and its JSON metadata.
 
 #include "oct/processing_error.hpp"
+#include "oct/raw_capture.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace oct {
 
@@ -50,6 +52,18 @@ struct RawCaptureMetadata {
 
     std::uint32_t firstFrameId = 0;
     bool firstFrameIdValid = false;
+
+    // The volume-interval schedule the capture used (all 0 for a capture
+    // written without one).
+    double volumeIntervalRequestedSeconds = 0.0;
+    double volumeIntervalActualSeconds = 0.0;
+    std::size_t skippedVolumesPerInterval = 0;
+    double volumeDurationSeconds = 0.0;
+    double bScanDurationSeconds = 0.0;
+    double estimatedTotalSeconds = 0.0;
+
+    // Where each saved volume started, in saved order.
+    std::vector<CapturedVolumeStart> volumeStarts;
 };
 
 // oct_capture_YYYYMMDD_HHMMSS, from UTC.

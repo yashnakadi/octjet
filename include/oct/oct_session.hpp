@@ -61,6 +61,10 @@ struct OctSessionConfig {
 
     std::size_t volumesToSave = 1;
 
+    // Minimum time, in seconds, from the end of one saved volume to the start
+    // of the next. 0 saves consecutive volumes.
+    double volumeIntervalSeconds = 0.0;
+
     // Only required when volumesToSave > 0.
     std::string outputDirectory;
 
@@ -95,6 +99,11 @@ GalvoScanParameters galvoScanFor(const OctSessionConfig& config);
 std::size_t totalBScansPerVolume(const OctSessionConfig& config);
 
 RawCapturePlan capturePlanFor(const OctSessionConfig& config);
+
+// The volume-interval schedule from the configured scan geometry (lead-in +
+// active + flyback lines at aLineRateHz, Y steps x repeated B-scans) and
+// volumesToSave.
+VolumeIntervalSchedule volumeIntervalScheduleFor(const OctSessionConfig& config);
 
 double amortizedPreviewConversionMeanMs(double totalPreviewConversionMs, std::uint64_t processedBScans);
 

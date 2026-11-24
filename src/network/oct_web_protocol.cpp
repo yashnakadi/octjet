@@ -545,6 +545,14 @@ double requiredNumber(const JsonValue& config, const char* key) {
     return value.number();
 }
 
+double requiredNonNegativeNumber(const JsonValue& config, const char* key) {
+    const double value = requiredNumber(config, key);
+    if (value < 0.0) {
+        throw ProcessingError(quoted(key) + " must not be negative");
+    }
+    return value;
+}
+
 double requiredPositiveNumber(const JsonValue& config, const char* key) {
     const double value = requiredNumber(config, key);
     if (!(value > 0.0)) {
@@ -612,6 +620,8 @@ OctSessionConfig webSessionConfigFromJson(const JsonValue& config) {
     parsed.yStepsPerVolume = requiredCount(config, "yStepsPerVolume");
     parsed.bScansPerYStep = requiredCount(config, "bScansPerYStep");
     parsed.volumesToSave = requiredCount(config, "volumesToSave");
+    // Seconds; the upper limit is validateOctSessionConfig()'s.
+    parsed.volumeIntervalSeconds = requiredNonNegativeNumber(config, "volumeIntervalSeconds");
 
     // Declared in kHz by the browser, stored in Hz. This describes the rate
     // the camera was configured to externally; it does not program anything.
@@ -655,6 +665,23 @@ WebCommand parseWebCommand(const std::string& message) {
 
     if (name == "save") {
         parsed.type = WebCommandType::Save;
+        return parsed;
+    }
+
+    if (name == "estimate") {
+        // A form being edited is often incomplete, so a conversion failure
+        // is part of the reply, not an error message.
+        parsed.type = WebCommandType::Estimate;
+        const JsonValue* const estimateConfig = root.find("config");
+        if (estimateConfig == nullptr) {
+            parsed.configError = "an estimate command needs a \"config\" object";
+            return parsed;
+        }
+        try {
+            parsed.config = webSessionConfigFromJson(*estimateConfig);
+        } catch (const ProcessingError& e) {
+            parsed.configError = e.what();
+        }
         return parsed;
     }
 
@@ -723,6 +750,10 @@ std::string webCommandRejection(WebCommandType type, OctWebAppState state) {
             return "a capture can only be armed while a session is running";
         }
         return std::string();
+
+    case WebCommandType::Estimate:
+        // Pure arithmetic; touches no session or hardware.
+        return std::string();
     }
 
     return "unknown command";
@@ -788,6 +819,7 @@ std::string webConfigMessage(const OctSessionConfig& config, OctWebAppState stat
     json += countMember("bScansPerYStep", config.bScansPerYStep) + ",";
     json += numberMember("previewRateHz", config.previewRateHz, 3) + ",";
     json += countMember("volumesToSave", config.volumesToSave) + ",";
+    json += numberMember("volumeIntervalSeconds", config.volumeIntervalSeconds) + ",";
     json += stringMember("outputDirectory", config.outputDirectory);
     json += "},";
 
@@ -800,6 +832,35 @@ std::string webConfigMessage(const OctSessionConfig& config, OctWebAppState stat
     json += countMember("diagnosticsEveryNthFrame", kDiagnosticsEveryNthFrame);
     json += "}}";
 
+    return json;
+}
+
+std::string webCaptureEstimateMessage(const WebCommand& command) {
+    std::string error = command.configError;
+    VolumeIntervalSchedule schedule;
+    if (error.empty()) {
+        try {
+            schedule = volumeIntervalScheduleFor(command.config);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+    }
+
+    std::string json = "{\"type\":\"captureEstimate\",";
+    if (!error.empty()) {
+        json += boolMember("ok", false) + ",";
+        json += stringMember("error", error) + "}";
+        return json;
+    }
+
+    json += boolMember("ok", true) + ",";
+    json += numberMember("bScanDurationSeconds", schedule.bScanDurationSeconds, 9) + ",";
+    json += numberMember("volumeDurationSeconds", schedule.volumeDurationSeconds, 9) + ",";
+    json += numberMember("requestedIntervalSeconds", schedule.requestedIntervalSeconds, 9) + ",";
+    json += numberMember("actualIntervalSeconds", schedule.actualIntervalSeconds, 9) + ",";
+    json += countMember("skippedVolumesPerInterval", schedule.skippedVolumesPerInterval) + ",";
+    json += countMember("volumes", schedule.volumes) + ",";
+    json += numberMember("estimatedTotalSeconds", schedule.estimatedTotalSeconds, 9) + "}";
     return json;
 }
 

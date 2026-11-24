@@ -174,7 +174,48 @@ bool readSessionConfig(const ConfigFieldText& fields, const PathConverter& conve
     config.c2 = static_cast<float>(c2);
     config.c3 = static_cast<float>(c3);
 
+    double volumeInterval = 0.0;
+    if (!parseNumber(fields.volumeInterval, volumeInterval)) {
+        error = L"Volume interval must be a number, in seconds.";
+        return false;
+    }
+    config.volumeIntervalSeconds = volumeInterval;
+
     return convertPath(trimmed(fields.outputDirectory), config.outputDirectory, error);
+}
+
+CaptureEstimateText captureEstimateText(const ConfigFieldText& fields) {
+    CaptureEstimateText text;
+    text.volumeDuration = text.actualInterval = text.totalDuration = L"\u2014";
+
+    // Only the geometry, rate, volumes, and interval matter
+    ConfigFieldText estimateFields = fields;
+    estimateFields.calibration = L"-";
+    const PathConverter anyPath = [](const std::wstring&, std::string& narrow, std::wstring&) {
+        narrow = "-";
+        return true;
+    };
+
+    oct::OctSessionConfig config;
+    if (!readSessionConfig(estimateFields, anyPath, config, text.error)) {
+        return text;
+    }
+
+    oct::VolumeIntervalSchedule schedule;
+    try {
+        schedule = oct::volumeIntervalScheduleFor(config);
+    } catch (const std::exception& e) {
+        const std::string what = e.what();
+        text.error.assign(what.begin(), what.end());
+        return text;
+    }
+
+    text.ok = true;
+    text.volumeDuration = format(L"%.6f", schedule.volumeDurationSeconds);
+    text.actualInterval = format(L"%.6f (%llu skipped volume(s))", schedule.actualIntervalSeconds,
+        asUnsigned(schedule.skippedVolumesPerInterval));
+    text.totalDuration = format(L"%.6f", schedule.estimatedTotalSeconds);
+    return text;
 }
 
 bool parseDispersion(const std::wstring& c2Text, const std::wstring& c3Text, float& c2, float& c3) {

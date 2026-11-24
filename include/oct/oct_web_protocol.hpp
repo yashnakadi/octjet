@@ -68,12 +68,17 @@ std::string jsonEscaped(const std::string& text);
 // against a future field, not an expected case.
 std::string jsonNumber(double value, int decimals = 6);
 
-enum class WebCommandType { Start, Stop, Save };
+// Estimate asks for the volume-interval schedule of the form's current
+// configuration, so the browser displays the engine's own calculation.
+enum class WebCommandType { Start, Stop, Save, Estimate };
 
 struct WebCommand {
     WebCommandType type = WebCommandType::Stop;
-    // Only filled for Start, and already validated.
+    // Filled for Start (already validated) and for Estimate (converted only).
     OctSessionConfig config;
+    // Estimate only: why the configuration could not be converted, for the
+    // estimate reply rather than an error message.
+    std::string configError;
 };
 
 // The A-line rate travels in kHz, as its field is labelled, and is stored in
@@ -120,6 +125,8 @@ std::string webStateMessage(OctWebAppState state);
 std::string webConfigMessage(const OctSessionConfig& config, OctWebAppState state);
 
 std::string webStatsMessage(const OctSessionStats& stats, OctWebAppState state);
+
+std::string webCaptureEstimateMessage(const WebCommand& command);
 
 std::string webErrorMessage(const std::string& text);
 

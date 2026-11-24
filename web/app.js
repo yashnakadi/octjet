@@ -33,6 +33,14 @@
     const bScansPerYStepInput = document.getElementById("cfg-bScansPerYStep");
     const volumesToSaveInput = document.getElementById("cfg-volumesToSave");
 
+    // The volume-interval estimate is calculated by the engine (an "estimate"
+    // command), never in the browser, so every frontend shows one result.
+    const estimateVolumeDuration = document.getElementById("est-volumeDuration");
+    const estimateActualInterval = document.getElementById("est-actualInterval");
+    const estimateTotalDuration = document.getElementById("est-totalDuration");
+    const estimateDebounceMs = 150;
+    let estimateTimer = null;
+
     const reconnectDelayMs = 2000;
     let socket = null;
     let appState = "disconnected";
@@ -229,6 +237,51 @@
         return { config: config };
     }
 
+    function showEstimate(volumeDuration, actualInterval, totalDuration, title) {
+        if (estimateVolumeDuration === null) {
+            return;
+        }
+        estimateVolumeDuration.textContent = volumeDuration;
+        estimateActualInterval.textContent = actualInterval;
+        estimateTotalDuration.textContent = totalDuration;
+        [estimateVolumeDuration, estimateActualInterval, estimateTotalDuration].forEach(function (element) {
+            element.title = title || "";
+        });
+    }
+
+    function applyEstimate(message) {
+        if (!message.ok) {
+            showEstimate("—", "—", "—", message.error || "");
+            return;
+        }
+        const skipped = message.skippedVolumesPerInterval;
+        showEstimate(
+            message.volumeDurationSeconds.toFixed(6),
+            message.actualIntervalSeconds.toFixed(6) + " (" + skipped + " skipped volume" +
+                (skipped === 1 ? "" : "s") + ")",
+            message.estimatedTotalSeconds.toFixed(6),
+            "");
+    }
+
+    // Asks the engine for the schedule of the form's current values, at most
+    // once per estimateDebounceMs while typing.
+    function requestEstimate() {
+        if (estimateTimer !== null) {
+            window.clearTimeout(estimateTimer);
+        }
+        estimateTimer = window.setTimeout(function () {
+            estimateTimer = null;
+            const parsed = readConfig();
+            if (parsed.error) {
+                showEstimate("—", "—", "—", parsed.error);
+                return;
+            }
+            if (socket !== null && socket.readyState === WebSocket.OPEN) {
+                socket.send(JSON.stringify({ command: "estimate", config: parsed.config }));
+            }
+        }, estimateDebounceMs);
+    }
+
     function labelFor(input) {
         const label = document.querySelector("label[for=\"" + input.id + "\"]");
         return label === null ? input.dataset.config : label.textContent;
@@ -365,6 +418,9 @@
                     applyState(message.state);
                 }
                 applyConfig(message);
+                requestEstimate();
+            } else if (message.type === "captureEstimate") {
+                applyEstimate(message);
             } else if (message.type === "stats") {
                 // Stats restate the state, so a browser that joins mid-run shows the right status
                 // without waiting for a transition.
@@ -408,6 +464,12 @@
     if (yStepsInput !== null) {
         yStepsInput.addEventListener("input", applyYStepRule);
     }
+
+    // Any configuration field can change the geometry, rate, volumes, or
+    // interval the estimate depends on.
+    configInputs.forEach(function (input) {
+        input.addEventListener("input", requestEstimate);
+    });
     if (volumesToSaveInput !== null) {
         volumesToSaveInput.addEventListener("input", function () {
             // Only the running session's own value decides whether Save is

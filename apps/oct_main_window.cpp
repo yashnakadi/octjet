@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstring>
 #include <exception>
+#include <initializer_list>
 #include <utility>
 
 namespace {
@@ -171,6 +172,23 @@ void OctMainWindow::buildUi() {
     volumesToSaveEdit_->setToolTip(QStringLiteral("0 disables raw capture for the run."));
     captureLayout->addRow(QStringLiteral("Volumes to save:"), volumesToSaveEdit_);
     captureLayout->addRow(QStringLiteral("Output location:"), outputRow);
+
+    volumeIntervalEdit_ = new QLineEdit(QStringLiteral("0"), captureBox);
+    volumeIntervalEdit_->setToolTip(QStringLiteral(
+        "Minimum time from the end of one saved volume to the start of the next; 0 saves "
+        "consecutive volumes. Rounded up to whole volumes: scanning and the preview continue "
+        "between saved volumes, which always start at the first Y step."));
+    captureLayout->addRow(QStringLiteral("Volume interval (s):"), volumeIntervalEdit_);
+
+    volumeDurationLabel_ = new QLabel(QStringLiteral("—"), captureBox);
+    actualIntervalLabel_ = new QLabel(QStringLiteral("—"), captureBox);
+    totalDurationLabel_ = new QLabel(QStringLiteral("—"), captureBox);
+    totalDurationLabel_->setToolTip(QStringLiteral(
+        "From the start of the first saved volume to the end of the last. Excludes the wait "
+        "for the first volume boundary and file writing."));
+    captureLayout->addRow(QStringLiteral("Volume duration (s):"), volumeDurationLabel_);
+    captureLayout->addRow(QStringLiteral("Actual volume interval (s):"), actualIntervalLabel_);
+    captureLayout->addRow(QStringLiteral("Estimated total duration (s):"), totalDurationLabel_);
     leftLayout->addWidget(captureBox);
 
     QWidget* const buttonRow = new QWidget(leftPanel);
@@ -235,6 +253,15 @@ void OctMainWindow::buildUi() {
     connect(c2Edit_, &QLineEdit::editingFinished, this, &OctMainWindow::onDispersionEdited);
     connect(c3Edit_, &QLineEdit::editingFinished, this, &OctMainWindow::onDispersionEdited);
     connect(yStepsPerVolumeEdit_, &QLineEdit::textChanged, this, &OctMainWindow::onYStepsChanged);
+
+    // Every field that can change the geometry, rate, volumes, or interval
+    // recalculates the estimate.
+    for (QLineEdit* const edit : {spectralSamplesEdit_, activeLinesEdit_, aLineRateKHzEdit_, xMinEdit_,
+             xMaxEdit_, xOffsetEdit_, yAmplitudeEdit_, yOffsetEdit_, yStepsPerVolumeEdit_,
+             bScansPerYStepEdit_, leadInSamplesEdit_, flybackSamplesEdit_, volumesToSaveEdit_,
+             volumeIntervalEdit_}) {
+        connect(edit, &QLineEdit::textChanged, this, &OctMainWindow::updateCaptureEstimate);
+    }
     connect(browseButton_, &QPushButton::clicked, this, &OctMainWindow::onBrowse);
     connect(browseOutputButton_, &QPushButton::clicked, this, &OctMainWindow::onBrowseOutput);
     connect(startButton_, &QPushButton::clicked, this, &OctMainWindow::onStart);
@@ -242,6 +269,41 @@ void OctMainWindow::buildUi() {
     connect(stopButton_, &QPushButton::clicked, this, &OctMainWindow::onStop);
 
     setControlState(oct::OctControlState::Idle);
+    updateCaptureEstimate();
+}
+
+void OctMainWindow::updateCaptureEstimate() {
+    oct::OctSessionConfig config;
+    QString error;
+    bool ok = readConfig(config, error, false);
+
+    oct::VolumeIntervalSchedule schedule;
+    if (ok) {
+        try {
+            // The engine's calculation, the same one the capture uses.
+            schedule = oct::volumeIntervalScheduleFor(config);
+        } catch (const std::exception& e) {
+            error = QString::fromUtf8(e.what());
+            ok = false;
+        }
+    }
+
+    if (!ok) {
+        for (QLabel* const label : {volumeDurationLabel_, actualIntervalLabel_, totalDurationLabel_}) {
+            label->setText(QStringLiteral("—"));
+        }
+        volumeDurationLabel_->setToolTip(error);
+        actualIntervalLabel_->setToolTip(error);
+        return;
+    }
+
+    volumeDurationLabel_->setToolTip(QString());
+    actualIntervalLabel_->setToolTip(QString());
+    volumeDurationLabel_->setText(QString::number(schedule.volumeDurationSeconds, 'f', 6));
+    actualIntervalLabel_->setText(QStringLiteral("%1 (%2 skipped volume(s))")
+        .arg(schedule.actualIntervalSeconds, 0, 'f', 6)
+        .arg(static_cast<qulonglong>(schedule.skippedVolumesPerInterval)));
+    totalDurationLabel_->setText(QString::number(schedule.estimatedTotalSeconds, 'f', 6));
 }
 
 void OctMainWindow::onBrowse() {
@@ -260,9 +322,9 @@ void OctMainWindow::onBrowseOutput() {
     }
 }
 
-bool OctMainWindow::readConfig(oct::OctSessionConfig& config, QString& error) const {
+bool OctMainWindow::readConfig(oct::OctSessionConfig& config, QString& error, bool requireCalibration) const {
     const QString calibration = calibrationEdit_->text().trimmed();
-    if (calibration.isEmpty()) {
+    if (calibration.isEmpty() && requireCalibration) {
         error = QStringLiteral("A calibration file is required.");
         return false;
     }
@@ -340,6 +402,14 @@ bool OctMainWindow::readConfig(oct::OctSessionConfig& config, QString& error) co
     config.c2 = static_cast<float>(c2);
     config.c3 = static_cast<float>(c3);
 
+    bool intervalOk = false;
+    const double volumeInterval = volumeIntervalEdit_->text().trimmed().toDouble(&intervalOk);
+    if (!intervalOk) {
+        error = QStringLiteral("Volume interval must be a number, in seconds.");
+        return false;
+    }
+    config.volumeIntervalSeconds = volumeInterval;
+
     config.outputDirectory = outputDirectoryEdit_->text().trimmed().toStdString();
     return true;
 }
@@ -359,6 +429,7 @@ void OctMainWindow::setConfigEnabled(bool enabled) {
     leadInSamplesEdit_->setEnabled(enabled);
     flybackSamplesEdit_->setEnabled(enabled);
     volumesToSaveEdit_->setEnabled(enabled);
+    volumeIntervalEdit_->setEnabled(enabled);
     outputDirectoryEdit_->setEnabled(enabled);
     browseOutputButton_->setEnabled(enabled);
 

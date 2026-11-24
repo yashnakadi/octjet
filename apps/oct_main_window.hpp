@@ -44,6 +44,7 @@ signals:
 private slots:
     void onDispersionEdited();
     void onYStepsChanged();
+    void updateCaptureEstimate();
     void onBrowse();
     void onBrowseOutput();
     void onStart();
@@ -74,6 +75,12 @@ private:
     QLineEdit* flybackSamplesEdit_ = nullptr;
     QLineEdit* volumesToSaveEdit_ = nullptr;
     QLineEdit* outputDirectoryEdit_ = nullptr;
+    QLineEdit* volumeIntervalEdit_ = nullptr;
+
+    // The engine's volume-interval schedule for the current fields.
+    QLabel* volumeDurationLabel_ = nullptr;
+    QLabel* actualIntervalLabel_ = nullptr;
+    QLabel* totalDurationLabel_ = nullptr;
 
     QPushButton* browseButton_ = nullptr;
     QPushButton* browseOutputButton_ = nullptr;
@@ -114,7 +121,9 @@ private:
     std::uint64_t previewsReplaced_ = 0;
 
     void buildUi();
-    bool readConfig(oct::OctSessionConfig& config, QString& error) const;
+    // `requireCalibration` is false only for the capture estimate, which
+    // needs the geometry but not a calibration file.
+    bool readConfig(oct::OctSessionConfig& config, QString& error, bool requireCalibration = true) const;
     void setControlState(oct::OctControlState state);
     void setConfigEnabled(bool enabled);
     void applyYStepRule(bool configurationEnabled);

@@ -165,8 +165,10 @@ void OctSession::run() {
 
     // --- Capture memory ---------------------------------------------------
     std::unique_ptr<RawCaptureController> capture;
+    VolumeIntervalSchedule captureSchedule;
 
     if (rawCaptureEnabled(config_)) {
+        captureSchedule = volumeIntervalScheduleFor(config_);
         const RawCapturePlan capturePlan = capturePlanFor(config_);
 
         if (capturePlan.samplesPerBScan != processingDims_.sampleCount()) {
@@ -179,6 +181,14 @@ void OctSession::run() {
             " volume(s) x " + std::to_string(capturePlan.bScansPerVolume) + " B-scan(s) = " +
             std::to_string(capturePlan.targetFrames) + " B-scans; reserved " +
             describeBytes(capturePlan.totalCaptureBytes));
+
+        // Only saved volumes take memory: the skipped ones are counted.
+        log(OctLogLevel::Info, "volume interval: requested " +
+            toString(captureSchedule.requestedIntervalSeconds, 6) + " s, actual " +
+            toString(captureSchedule.actualIntervalSeconds, 6) + " s (" +
+            std::to_string(captureSchedule.skippedVolumesPerInterval) + " skipped volume(s) of " +
+            toString(captureSchedule.volumeDurationSeconds, 6) + " s); estimated acquisition " +
+            toString(captureSchedule.estimatedTotalSeconds, 3) + " s from the first saved volume");
     } else {
         log(OctLogLevel::Info, "raw capture disabled for this Free Run");
     }
@@ -274,6 +284,9 @@ void OctSession::run() {
     scanController.startScanFromPark();
 
     log(OctLogLevel::Info, std::string("starting ") + kLiveAcquisitionName + " acquisition");
+    // The origin of the captured volumes' host timestamps: before the first
+    // frame can complete.
+    const std::chrono::steady_clock::time_point acquisitionStart = std::chrono::steady_clock::now();
     source.start();
 
     // On the Jetson the first acquired frame is intentionally discarded. Its EOF releases
@@ -299,6 +312,10 @@ void OctSession::run() {
     }
 
     setState(OctSessionState::Running);
+
+    // Physical B-scans since acquisition started, dropped frames included:
+    // the hardware-derived position of each captured volume in the scan.
+    std::uint64_t physicalBScans = 0;
 
     // Only the diagnostics interval is wall-clock based. Preview selection is
     // not: the scheduler counts B-scans.
@@ -385,6 +402,7 @@ void OctSession::run() {
 
         lastFrameId = acquired.frameId;
         haveLastFrameId = true;
+        physicalBScans += static_cast<std::uint64_t>(missed) + 1u;
 
         if (capture) {
             // A gap while capturing is not allowed.
@@ -435,6 +453,15 @@ void OctSession::run() {
                     captureFirstFrameId = acquired.frameId;
                     log(OctLogLevel::Info, "capturing " + std::to_string(capture->plan().volumes) +
                         " volume(s) (" + std::to_string(capture->plan().targetFrames) + " B-scans)");
+                }
+
+                if (capture->currentFrameStartsVolume()) {
+                    CapturedVolumeStart start;
+                    start.frameId = acquired.frameId;
+                    start.physicalBScanIndex = physicalBScans - 1u;
+                    start.hostTimeSeconds = std::chrono::duration<double>(
+                        acquired.frameReadyAt - acquisitionStart).count();
+                    capture->recordVolumeStart(start);
                 }
 
                 std::memcpy(captureDestination, activeHostSamples, capture->plan().bytesPerBScan);
@@ -515,7 +542,16 @@ void OctSession::run() {
         }
 
         if (capture) {
+            const bool wasWaiting = capture->isWaiting();
             capture->completeCurrentFrame();
+
+            // Once per saved volume of an interval capture, never per frame.
+            if (!wasWaiting && capture->isWaiting()) {
+                log(OctLogLevel::Info, "saved volume " + std::to_string(capture->completedVolumes()) +
+                    " of " + std::to_string(capture->plan().volumes) + "; skipping " +
+                    std::to_string(capture->plan().skippedVolumesPerInterval) + " volume(s) (" +
+                    toString(captureSchedule.actualIntervalSeconds, 3) + " s)");
+            }
 
             if (capture->isComplete()) {
                 log(OctLogLevel::Info, "capture complete, stopping acquisition");
@@ -597,6 +633,13 @@ void OctSession::run() {
         metadata.engineVersion = kEngineVersion;
         metadata.firstFrameId = captureFirstFrameId;
         metadata.firstFrameIdValid = captureFirstFrameIdValid;
+        metadata.volumeIntervalRequestedSeconds = captureSchedule.requestedIntervalSeconds;
+        metadata.volumeIntervalActualSeconds = captureSchedule.actualIntervalSeconds;
+        metadata.skippedVolumesPerInterval = captureSchedule.skippedVolumesPerInterval;
+        metadata.volumeDurationSeconds = captureSchedule.volumeDurationSeconds;
+        metadata.bScanDurationSeconds = captureSchedule.bScanDurationSeconds;
+        metadata.estimatedTotalSeconds = captureSchedule.estimatedTotalSeconds;
+        metadata.volumeStarts = capture->volumeStarts();
 
         writeCaptureMetadata(jsonPath, metadata);
 

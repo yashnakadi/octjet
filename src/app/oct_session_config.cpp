@@ -85,6 +85,7 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
     }
 
     validatePreviewRateHz(config.previewRateHz);
+    validateVolumeIntervalSeconds(config.volumeIntervalSeconds);
     const GalvoScanParameters scan = galvoScanFor(config);
 
     // Rejects yStepsPerVolume == 0, bScansPerYStep == 0, repeats at a single
@@ -102,8 +103,7 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
     }
 
     if (rawCaptureEnabled(config)) {
-        (void)makeRawCapturePlan(config.volumesToSave, totalBScansPerVolume(config),
-            config.activeLines, config.spectralSamples);
+        (void)capturePlanFor(config);
 
         if (config.outputDirectory.empty()) {
             throw ProcessingError("an output directory is required for raw capture");
@@ -123,8 +123,19 @@ bool rawCaptureEnabled(const OctSessionConfig& config) {
 
 // Defined here rather than in oct_session.cpp so a frontend can size the capture
 RawCapturePlan capturePlanFor(const OctSessionConfig& config) {
-    return makeRawCapturePlan(config.volumesToSave, totalBScansPerVolume(config),
-        config.activeLines, config.spectralSamples);
+    const VolumeIntervalSchedule schedule = volumeIntervalScheduleFor(config);
+    return makeRawCapturePlan(config.volumesToSave, schedule.bScansPerVolume,
+        config.activeLines, config.spectralSamples, schedule.skippedVolumesPerInterval);
+}
+
+VolumeIntervalSchedule volumeIntervalScheduleFor(const OctSessionConfig& config) {
+    const GalvoScanParameters scan = galvoScanFor(config);
+    // Validates the rate and the geometry the waveform is built from.
+    (void)nominalBScanRateHz(config);
+    const double bScanDurationSeconds =
+        static_cast<double>(scanCycleSamples(scan)) / config.aLineRateHz;
+    return makeVolumeIntervalSchedule(config.volumeIntervalSeconds, config.volumesToSave,
+        totalBScansPerVolume(scan), bScanDurationSeconds);
 }
 
 double amortizedPreviewConversionMeanMs(double totalPreviewConversionMs,

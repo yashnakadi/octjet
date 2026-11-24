@@ -189,6 +189,38 @@ std::string buildCaptureMetadataJson(const RawCaptureMetadata& metadata) {
     json += metadata.firstFrameIdValid ? std::to_string(metadata.firstFrameId) : "null";
     json += ",\n";
 
+    // The volume interval. Durations use the declared (Jetson) or programmed
+    // (Windows) A-line rate; skipped volumes were scanned but not saved.
+    json += "  \"b_scan_duration_s\": " + jsonNumber(metadata.bScanDurationSeconds) + ",\n";
+    json += "  \"volume_duration_s\": " + jsonNumber(metadata.volumeDurationSeconds) + ",\n";
+    json += "  \"volume_interval_requested_s\": " + jsonNumber(metadata.volumeIntervalRequestedSeconds) + ",\n";
+    json += "  \"volume_interval_actual_s\": " + jsonNumber(metadata.volumeIntervalActualSeconds) + ",\n";
+    json += "  \"skipped_volumes_per_interval\": " + std::to_string(metadata.skippedVolumesPerInterval) + ",\n";
+    json += "  \"estimated_total_duration_s\": " + jsonNumber(metadata.estimatedTotalSeconds) + ",\n";
+
+    // One entry per saved volume. physical_b_scan_index counts every
+    // physical B-scan from the first saved one, dropped frames included, so
+    // nominal_time_s = physical_b_scan_index * b_scan_duration_s is exact in
+    // scan time; host_time_s is the host frame-ready time from the same
+    // origin, for comparison.
+    json += "  \"volume_starts\": [";
+    if (!metadata.volumeStarts.empty()) {
+        const CapturedVolumeStart& first = metadata.volumeStarts.front();
+        for (std::size_t i = 0; i < metadata.volumeStarts.size(); i++) {
+            const CapturedVolumeStart& start = metadata.volumeStarts[i];
+            const std::uint64_t offset = start.physicalBScanIndex - first.physicalBScanIndex;
+            json += (i == 0) ? "\n" : ",\n";
+            json += "    {\"volume\": " + std::to_string(i) +
+                ", \"frame_id\": " + std::to_string(start.frameId) +
+                ", \"physical_b_scan_index\": " + std::to_string(offset) +
+                ", \"nominal_time_s\": " +
+                jsonNumber(static_cast<double>(offset) * metadata.bScanDurationSeconds) +
+                ", \"host_time_s\": " + jsonNumber(start.hostTimeSeconds - first.hostTimeSeconds) + "}";
+        }
+        json += "\n  ";
+    }
+    json += "],\n";
+
     json += "  \"layout\": \"volume, b_scan, active_a_line, spectral_sample\"\n";
     json += "}\n";
 

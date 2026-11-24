@@ -48,6 +48,7 @@ struct ConfigFieldText {
     std::wstring flybackSamples;
     std::wstring volumesToSave;
     std::wstring outputDirectory;
+    std::wstring volumeInterval;   // seconds
 };
 
 // Converts a path typed in the GUI to the narrow string OctSession opens.
@@ -58,6 +59,17 @@ using PathConverter = std::function<bool(const std::wstring& path, std::string& 
 // The engine's own validation still runs when OctSession is constructed.
 bool readSessionConfig(const ConfigFieldText& fields, const PathConverter& convertPath,
     oct::OctSessionConfig& config, std::wstring& error);
+
+// The capture-estimate outputs
+struct CaptureEstimateText {
+    bool ok = false;
+    std::wstring volumeDuration;
+    std::wstring actualInterval;
+    std::wstring totalDuration;
+    std::wstring error;
+};
+
+CaptureEstimateText captureEstimateText(const ConfigFieldText& fields);
 
 // OctMainWindow::onDispersionEdited: both values must parse.
 bool parseDispersion(const std::wstring& c2Text, const std::wstring& c3Text, float& c2, float& c3);

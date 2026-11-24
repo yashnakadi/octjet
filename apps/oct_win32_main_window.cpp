@@ -50,6 +50,7 @@ enum ControlId : int {
     kFlybackEdit,
     kVolumesToSaveEdit,
     kOutputDirectoryEdit,
+    kVolumeIntervalEdit,
     kBrowseOutputButton,
     kStartButton,
     kSaveButton,
@@ -80,7 +81,8 @@ constexpr int kMessageLines = 4;
 constexpr int kTooltipWidth = 400;
 
 constexpr int kConfigRows = 15;
-constexpr int kCaptureRows = 2;
+// Volumes, output location, interval, and the three calculated values.
+constexpr int kCaptureRows = 6;
 
 // Tooltips. Static storage: the tooltip control keeps the pointers.
 //
@@ -109,6 +111,13 @@ const wchar_t kLeadInTooltip[] =
     L"Camera lines acquired before the active sweep, so X is already moving at the imaging "
     L"velocity at X min. Acquired but never reconstructed or saved. 0 starts the sweep at X min.";
 const wchar_t kVolumesToSaveTooltip[] = L"0 disables raw capture for the run.";
+const wchar_t kVolumeIntervalTooltip[] =
+    L"Minimum time from the end of one saved volume to the start of the next; 0 saves consecutive "
+    L"volumes. Rounded up to whole volumes: scanning and the preview continue between saved "
+    L"volumes, which always start at the first Y step.";
+const wchar_t kTotalDurationTooltip[] =
+    L"Estimated total acquisition duration: from the start of the first saved volume to the end of the last. Excludes the wait for the "
+    L"first volume boundary and file writing.";
 const wchar_t kSaveTooltip[] =
     L"Records the configured volumes, starting at the next complete volume, then stops Free Run "
     L"and writes the dataset.";
@@ -355,6 +364,14 @@ void OctWin32MainWindow::createControls() {
     volumesToSaveEdit_ = createEdit(kVolumesToSaveEdit, L"0");
     outputDirectoryEdit_ = createEdit(kOutputDirectoryEdit, L"");
     browseOutputButton_ = createButton(kBrowseOutputButton, L"Browse...");
+    captureLabels_[2] = createLabel(L"Volume interval (s):");
+    volumeIntervalEdit_ = createEdit(kVolumeIntervalEdit, L"0");
+    captureLabels_[3] = createLabel(L"Volume duration (s):");
+    captureLabels_[4] = createLabel(L"Actual interval (s):");
+    captureLabels_[5] = createLabel(L"Est. total duration (s):");
+    volumeDurationValue_ = createLabel(L"\u2014");
+    actualIntervalValue_ = createLabel(L"\u2014");
+    totalDurationValue_ = createLabel(L"\u2014");
 
     // --- Session buttons --------------------------------------------------
     startButton_ = createButton(kStartButton, L"Start");
@@ -412,11 +429,16 @@ void OctWin32MainWindow::createControls() {
         addTooltip(bScansPerYStepEdit_, kBScansPerYStepTooltip);
         addTooltip(leadInSamplesEdit_, kLeadInTooltip);
         addTooltip(volumesToSaveEdit_, kVolumesToSaveTooltip);
+        addTooltip(volumeIntervalEdit_, kVolumeIntervalTooltip);
+        SetWindowLongPtrW(captureLabels_[5], GWL_STYLE,
+            GetWindowLongPtrW(captureLabels_[5], GWL_STYLE) | static_cast<LONG_PTR>(SS_NOTIFY));
+        addTooltip(captureLabels_[5], kTotalDurationTooltip);
         addTooltip(saveButton_, kSaveTooltip);
     }
 
     refreshStatsText();
     setControlState(oct::OctControlState::Idle);
+    updateCaptureEstimate();
 }
 
 void OctWin32MainWindow::minimumWindowSize(int& width, int& height) const {
@@ -526,6 +548,14 @@ void OctWin32MainWindow::layout() {
         place(captureLabels_[1], innerLeft, secondRow, labelWidth, row);
         place(outputDirectoryEdit_, fieldLeft, secondRow, fieldWidth - browseWidth - gap, row);
         place(browseOutputButton_, fieldLeft + fieldWidth - browseWidth, secondRow, browseWidth, row);
+
+        const HWND values[] = {volumeIntervalEdit_, volumeDurationValue_, actualIntervalValue_,
+            totalDurationValue_};
+        for (int i = 0; i < 4; i++) {
+            const int rowTop = firstRow + (i + 2) * (row + gap);
+            place(captureLabels_[i + 2], innerLeft, rowTop, labelWidth, row);
+            place(values[i], fieldLeft, rowTop, fieldWidth, row);
+        }
     }
     y += captureHeight + spacing;
 
@@ -600,6 +630,7 @@ oct_win32::ConfigFieldText OctWin32MainWindow::readFields() const {
     fields.flybackSamples = text(flybackSamplesEdit_);
     fields.volumesToSave = text(volumesToSaveEdit_);
     fields.outputDirectory = text(outputDirectoryEdit_);
+    fields.volumeInterval = text(volumeIntervalEdit_);
     return fields;
 }
 
@@ -608,7 +639,7 @@ void OctWin32MainWindow::setConfigEnabled(bool enabled) {
     const HWND controls[] = {calibrationEdit_, browseButton_, spectralSamplesEdit_, activeLinesEdit_,
         aLineRateKHzEdit_, xMinEdit_, xMaxEdit_, yAmplitudeEdit_, xOffsetEdit_, yOffsetEdit_,
         yStepsPerVolumeEdit_, leadInSamplesEdit_, flybackSamplesEdit_, volumesToSaveEdit_,
-        outputDirectoryEdit_, browseOutputButton_};
+        volumeIntervalEdit_, outputDirectoryEdit_, browseOutputButton_};
     for (HWND control : controls) {
         EnableWindow(control, enabled ? TRUE : FALSE);
     }
@@ -859,6 +890,19 @@ void OctWin32MainWindow::onYStepsChanged() {
     applyYStepRule(true);
 }
 
+void OctWin32MainWindow::updateCaptureEstimate() {
+    if (totalDurationValue_ == nullptr) {
+        return;
+    }
+
+    // The engine's calculation (via the model), the one the capture uses.
+    const oct_win32::CaptureEstimateText estimate = oct_win32::captureEstimateText(readFields());
+    setText(volumeDurationValue_, estimate.volumeDuration);
+    setText(actualIntervalValue_, estimate.actualInterval);
+    setText(totalDurationValue_, estimate.ok ? estimate.totalDuration : estimate.totalDuration +
+        L"  (" + estimate.error + L")");
+}
+
 void OctWin32MainWindow::onPreviewReady() {
     // The frame owns its pixels; this thread holds the last reference while
     // the image is copied into the view, then releases it.
@@ -979,6 +1023,15 @@ LRESULT OctWin32MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lP
     case WM_COMMAND: {
         const int controlId = LOWORD(wParam);
         const int notification = HIWORD(wParam);
+
+        // Any configuration field can change the geometry, rate, volumes, or
+        // interval the capture estimate depends on.
+        if (notification == EN_CHANGE &&
+            ((controlId >= kCalibrationEdit && controlId <= kOutputDirectoryEdit) ||
+                controlId == kVolumeIntervalEdit)) {
+            updateCaptureEstimate();
+        }
+
         switch (controlId) {
         case IDOK:
             // Enter, via IsDialogMessageW. In C2 or C3 it commits the pair,
