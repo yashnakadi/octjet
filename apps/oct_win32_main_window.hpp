@@ -88,7 +88,7 @@ private:
     HWND displayGroup_ = nullptr;
     HWND configLabels_[15] = {};
     HWND captureLabels_[6] = {};
-    HWND displayLabels_[2] = {};
+    HWND displayLabels_[1] = {};
 
     // Display and status.
     HWND statusLabel_ = nullptr;

@@ -79,14 +79,15 @@ constexpr int kMinimumImageWidth = 512;
 constexpr int kMinimumImageHeight = 512;
 constexpr int kMinimumPlotWidth = 220;
 constexpr int kMinimumStatsHeight = 120;
+constexpr int kMinimumStatsFloor = 40;
 constexpr int kMessageLines = 4;
 constexpr int kTooltipWidth = 400;
 
 constexpr int kConfigRows = 15;
 // Volumes, output location, interval, and the three calculated values.
 constexpr int kCaptureRows = 6;
-// The En Face toggle and the excluded depth.
-constexpr int kDisplayRows = 2;
+// The excluded depth and the En Face toggle share one row.
+constexpr int kDisplayRows = 1;
 
 // Tooltips. Static storage: the tooltip control keeps the pointers.
 //
@@ -388,14 +389,15 @@ void OctWin32MainWindow::createControls() {
     totalDurationValue_ = createLabel(L"\u2014");
 
     // --- Display ----------------------------------------------------------
-    displayLabels_[0] = createLabel(L"View:");
+    // One row, like the calibration field and its Browse button: the depth,
+    // then the toggle. Creation order is the Tab order.
+    displayLabels_[0] = createLabel(L"Excluded Depth Samples:");
+    excludedDepthEdit_ = createEdit(kExcludedDepthEdit, L"30");
     // A push-like check box: a toggle button that stays down while on.
     enFaceToggle_ = CreateWindowExW(0, L"BUTTON", L"En Face",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | BS_AUTOCHECKBOX | BS_PUSHLIKE,
         0, 0, 0, 0, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEnFaceToggle)), instance_, nullptr);
     SendMessageW(enFaceToggle_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
-    displayLabels_[1] = createLabel(L"Excluded Depth Samples:");
-    excludedDepthEdit_ = createEdit(kExcludedDepthEdit, L"30");
 
     // --- Session buttons --------------------------------------------------
     startButton_ = createButton(kStartButton, L"Start");
@@ -490,7 +492,9 @@ void OctWin32MainWindow::minimumWindowSize(int& width, int& height) const {
     const int buttonHeight = rowHeight_ + scaled(4);
     const int lineHeight = rowHeight_ - scaled(8);
     const int messageHeight = kMessageLines * lineHeight + scaled(8);
-    const int statusHeight = groupTop + rowHeight_ + gap + scaled(kMinimumStatsHeight) + gap +
+    const int statsHeight = std::max(scaled(kMinimumStatsHeight) - displayHeight - spacing,
+        scaled(kMinimumStatsFloor));
+    const int statusHeight = groupTop + rowHeight_ + gap + statsHeight + gap +
         messageHeight + groupBottom;
 
     const int leftHeight = margin + configHeight + spacing + captureHeight + spacing + displayHeight +
@@ -592,12 +596,10 @@ void OctWin32MainWindow::layout() {
     const int displayHeight = groupTop + kDisplayRows * row + (kDisplayRows - 1) * gap + inset;
     place(displayGroup_, margin, y, leftWidth, displayHeight);
     {
-        const int firstRow = y + groupTop;
-        const int secondRow = firstRow + row + gap;
-        place(displayLabels_[0], innerLeft, firstRow, labelWidth, row);
-        place(enFaceToggle_, fieldLeft, firstRow, browseWidth, row);
-        place(displayLabels_[1], innerLeft, secondRow, labelWidth, row);
-        place(excludedDepthEdit_, fieldLeft, secondRow, fieldWidth, row);
+        const int rowTop = y + groupTop;
+        place(displayLabels_[0], innerLeft, rowTop, labelWidth, row);
+        place(excludedDepthEdit_, fieldLeft, rowTop, fieldWidth - browseWidth - gap, row);
+        place(enFaceToggle_, fieldLeft + fieldWidth - browseWidth, rowTop, browseWidth, row);
     }
     y += displayHeight + spacing;
 

@@ -4,6 +4,7 @@
 
 #include <QCloseEvent>
 #include <QColor>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFontMetrics>
 #include <QFormLayout>
@@ -20,6 +21,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -33,6 +35,9 @@ constexpr int kMinimumImageWidth = 512;
 constexpr int kMinimumImageHeight = 512;
 
 constexpr int kMinimumStatusHeight = 180;
+// The status area never shrinks below this, even after giving up room to the
+// Display group (see buildUi()).
+constexpr int kMinimumStatusFloor = 60;
 
 // The image label's colours (its style sheet) and, for the split view, the
 // section labels and the line between the halves.
@@ -212,9 +217,16 @@ void OctMainWindow::buildUi() {
     captureLayout->addRow(QStringLiteral("Estimated total duration (s):"), totalDurationLabel_);
     leftLayout->addWidget(captureBox);
 
+    // One row, like the calibration field and its Browse button: the depth,
+    // then the toggle (also the Tab order).
     QGroupBox* const displayBox = new QGroupBox(QStringLiteral("Display"), leftPanel);
     QFormLayout* const displayLayout = new QFormLayout(displayBox);
-    enFaceButton_ = new QPushButton(QStringLiteral("En Face"), displayBox);
+    QWidget* const displayRow = new QWidget(displayBox);
+    QHBoxLayout* const displayRowLayout = new QHBoxLayout(displayRow);
+    displayRowLayout->setContentsMargins(0, 0, 0, 0);
+    excludedDepthEdit_ = new QLineEdit(QString::number(
+        static_cast<qulonglong>(oct::kDefaultEnFaceExcludedDepthSamples)), displayRow);
+    enFaceButton_ = new QPushButton(QStringLiteral("En Face"), displayRow);
     enFaceButton_->setCheckable(true);
     enFaceButton_->setToolTip(QStringLiteral(
         "Splits the live image: the upper half of the B-scan view stays as it is (the lower half is "
@@ -222,14 +234,13 @@ void OctMainWindow::buildUi() {
         "the lower half. Each en face pixel is the mean linear intensity of one active A-line; each "
         "row is one Y step, with repeated B-scans averaged. Can be switched during a run; the first "
         "projection starts at the next volume boundary. Independent of raw capture."));
-    excludedDepthEdit_ = new QLineEdit(QString::number(
-        static_cast<qulonglong>(oct::kDefaultEnFaceExcludedDepthSamples)), displayBox);
     excludedDepthEdit_->setToolTip(QStringLiteral(
         "Initial depth samples left out of the en face average only; the B-scan and saved data keep "
         "them. Must be smaller than the reconstructed depth (spectral samples / 2). Enter or leaving "
         "the field applies a change during a run."));
-    displayLayout->addRow(QStringLiteral("View:"), enFaceButton_);
-    displayLayout->addRow(QStringLiteral("Excluded Depth Samples:"), excludedDepthEdit_);
+    displayRowLayout->addWidget(excludedDepthEdit_);
+    displayRowLayout->addWidget(enFaceButton_);
+    displayLayout->addRow(QStringLiteral("Excluded Depth Samples:"), displayRow);
     leftLayout->addWidget(displayBox);
 
     QWidget* const buttonRow = new QWidget(leftPanel);
@@ -254,7 +265,13 @@ void OctMainWindow::buildUi() {
     statusScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     statusScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     statusScroll->setFrameShape(QFrame::NoFrame);
-    statusScroll->setMinimumHeight(kMinimumStatusHeight);
+    // The Display group's height is taken from this scrollable area, so the
+    // window's minimum height is what it was before the group existed. A
+    // taller minimum stops fitting a 1080p screen, and a window manager then
+    // refuses to maximize the window (GNOME removes the maximize button).
+    displayBox->ensurePolished();
+    statusScroll->setMinimumHeight(std::max(kMinimumStatusFloor,
+        kMinimumStatusHeight - displayBox->minimumSizeHint().height() - std::max(0, leftLayout->spacing())));
 
     QWidget* const statusContent = new QWidget(statusScroll);
     QVBoxLayout* const statusLayout = new QVBoxLayout(statusContent);
@@ -282,6 +299,8 @@ void OctMainWindow::buildUi() {
 
     imageLabel_ = new QLabel(central);
     imageLabel_->setMinimumSize(kMinimumImageWidth, kMinimumImageHeight);
+    imageLabelPolicy_ = imageLabel_->sizePolicy();
+    imageLabel_->installEventFilter(this);
     imageLabel_->setAlignment(Qt::AlignCenter);
     imageLabel_->setText(QStringLiteral("Live B-scan"));
     imageLabel_->setStyleSheet(QStringLiteral("background-color: #101010; color: #808080;"));
@@ -564,8 +583,11 @@ void OctMainWindow::onEnFaceToggled(bool checked) {
 
     enFaceOn_ = checked;
     if (checked) {
+        imageLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
         // A projection is shown only once one completes with this setting.
         clearEnFace();
+    } else {
+        imageLabel_->setSizePolicy(imageLabelPolicy_);
     }
     // Immediate, with the B-scan already held: off restores the full view.
     renderLiveImage();
@@ -602,6 +624,13 @@ void OctMainWindow::clearEnFace() {
     hasEnFace_ = false;
     enFaceSequence_ = 0;
     enFaceImage_ = QImage();
+}
+
+bool OctMainWindow::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == imageLabel_ && event->type() == QEvent::Resize && enFaceOn_) {
+        renderLiveImage();
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 void OctMainWindow::renderLiveImage() {

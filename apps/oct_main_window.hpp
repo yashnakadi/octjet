@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QMainWindow>
 #include <QPixmap>
+#include <QSizePolicy>
 #include <QString>
 
 #include <cstddef>
@@ -14,6 +15,7 @@
 #include <thread>
 
 class QCloseEvent;
+class QEvent;
 class QLabel;
 class SpectrumPlotWidget;
 class QLineEdit;
@@ -35,6 +37,8 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    // Redraws the split view when the image area changes size.
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
 signals:
     void previewReady();
@@ -137,6 +141,8 @@ private:
     bool hasEnFace_ = false;
     std::uint64_t enFaceSequence_ = 0;
     bool enFaceOn_ = false;
+    // The image label's own size policy, used whenever en face is off.
+    QSizePolicy imageLabelPolicy_;
     // The excluded depth the running session was last given, so an
     // unchanged field does not restart the projection.
     std::size_t sessionExcludedDepth_ = 0;
