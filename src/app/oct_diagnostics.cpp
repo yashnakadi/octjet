@@ -36,6 +36,8 @@ DiagnosticsAccumulator::DiagnosticsAccumulator()
     previews_(0),
     previewDownloadSumMs_(0.0),
     previewDownloadMaxMs_(0.0),
+    enFaceSumMs_(0.0),
+    enFaceBScans_(0),
     hostFrames_(0),
     previewHostFrameSumMs_(0.0),
     previewHostFrameMaxMs_(0.0) {
@@ -84,6 +86,11 @@ void DiagnosticsAccumulator::addPreviewHostFrame(double hostFrameMs) {
     }
 }
 
+void DiagnosticsAccumulator::addEnFace(double enFaceMs) {
+    enFaceSumMs_ += enFaceMs;
+    enFaceBScans_++;
+}
+
 void DiagnosticsAccumulator::summarize(OctSessionStats& stats, double elapsedSeconds) {
     const std::uint64_t frames = frameCount();
 
@@ -130,6 +137,14 @@ void DiagnosticsAccumulator::summarize(OctSessionStats& stats, double elapsedSec
     stats.previewConversionAmortizedMeanMs =
         amortizedPreviewConversionMeanMs(previewConversionSumMs_, frames);
 
+    // Per projected B-scan, and amortized like the preview conversion so it
+    // adds to the per-frame stage means.
+    stats.intervalEnFaceBScans = enFaceBScans_;
+    if (enFaceBScans_ > 0) {
+        stats.enFaceMeanMs = enFaceSumMs_ / static_cast<double>(enFaceBScans_);
+    }
+    stats.enFaceAmortizedMeanMs = amortizedPreviewConversionMeanMs(enFaceSumMs_, frames);
+
     stats.intervalPreviews = previews_;
     stats.previewRateHz = previewRateHzOver(previews_, elapsedSeconds);
 
@@ -164,6 +179,9 @@ void DiagnosticsAccumulator::reset() noexcept {
     previews_ = 0;
     previewDownloadSumMs_ = 0.0;
     previewDownloadMaxMs_ = 0.0;
+
+    enFaceSumMs_ = 0.0;
+    enFaceBScans_ = 0;
 
     hostFrames_ = 0;
     previewHostFrameSumMs_ = 0.0;

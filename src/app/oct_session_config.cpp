@@ -52,6 +52,19 @@ bool OctSession::takePendingDispersion(float& c2, float& c3) {
     return pendingDispersion_.take(c2, c3);
 }
 
+void OctSession::requestEnFace(bool enabled, std::size_t excludedDepthSamples) {
+    validateEnFaceExcludedDepthSamples(excludedDepthSamples, config_.spectralSamples / 2);
+
+    EnFaceControl control;
+    control.enabled = enabled;
+    control.excludedDepthSamples = excludedDepthSamples;
+    enFaceControl_.store(packEnFaceControl(control), std::memory_order_release);
+}
+
+EnFaceControl OctSession::enFaceControl() const {
+    return unpackEnFaceControl(enFaceControl_.load(std::memory_order_acquire));
+}
+
 GalvoScanParameters galvoScanFor(const OctSessionConfig& config) {
     GalvoScanParameters scan;
     scan.activeLines = config.activeLines;
@@ -102,6 +115,9 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
             std::to_string(config.spectralSamples));
     }
 
+    validateEnFaceExcludedDepthSamples(config.enFaceExcludedDepthSamples, config.spectralSamples / 2);
+    (void)validateEnFaceGeometry(enFaceGeometryFor(config));
+
     if (rawCaptureEnabled(config)) {
         (void)capturePlanFor(config);
 
@@ -115,6 +131,15 @@ void validateOctSessionConfig(const OctSessionConfig& config) {
             throw ProcessingError("the output directory is not an existing directory: " + config.outputDirectory);
         }
     }
+}
+
+EnFaceGeometry enFaceGeometryFor(const OctSessionConfig& config) {
+    EnFaceGeometry geometry;
+    geometry.width = config.activeLines;
+    geometry.yStepsPerVolume = config.yStepsPerVolume;
+    geometry.bScansPerYStep = config.bScansPerYStep;
+    geometry.depthBins = config.spectralSamples / 2;
+    return geometry;
 }
 
 bool rawCaptureEnabled(const OctSessionConfig& config) {

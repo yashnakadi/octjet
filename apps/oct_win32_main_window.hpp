@@ -71,6 +71,10 @@ private:
     HWND actualIntervalValue_ = nullptr;
     HWND totalDurationValue_ = nullptr;
 
+    // Display: the live en face view. Usable during a run.
+    HWND enFaceToggle_ = nullptr;
+    HWND excludedDepthEdit_ = nullptr;
+
     HWND browseButton_ = nullptr;
     HWND browseOutputButton_ = nullptr;
     HWND startButton_ = nullptr;
@@ -81,8 +85,10 @@ private:
     HWND configGroup_ = nullptr;
     HWND captureGroup_ = nullptr;
     HWND statusGroup_ = nullptr;
+    HWND displayGroup_ = nullptr;
     HWND configLabels_[15] = {};
     HWND captureLabels_[6] = {};
+    HWND displayLabels_[2] = {};
 
     // Display and status.
     HWND statusLabel_ = nullptr;
@@ -98,6 +104,10 @@ private:
     bool messageIsWarning_ = false;
     std::wstring processingText_ = L"Processing: no data yet";
     std::wstring previewText_ = L"Preview: no data yet";
+    std::wstring enFaceText_ = L"En face: no data yet";
+
+    bool enFaceOn_ = false;
+    std::size_t sessionExcludedDepth_ = 0;
 
     // Declared before session_ so that it outlives the session, whose
     // callbacks point at it.
@@ -142,6 +152,8 @@ private:
     void onStop();
     void onDispersionEdited();
     void onYStepsChanged();
+    void onEnFaceToggled();
+    void onExcludedDepthEdited();
     void updateCaptureEstimate();
     void onPreviewReady();
     void onSessionEvents();

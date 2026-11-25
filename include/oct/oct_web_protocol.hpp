@@ -3,10 +3,12 @@
 // The OCT Web wire protocol: the JSON the browser sends, and the JSON the
 // server publishes.
 
+#include "oct/en_face.hpp"
 #include "oct/oct_session.hpp"
 #include "oct/processing_error.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -70,7 +72,9 @@ std::string jsonNumber(double value, int decimals = 6);
 
 // Estimate asks for the volume-interval schedule of the form's current
 // configuration, so the browser displays the engine's own calculation.
-enum class WebCommandType { Start, Stop, Save, Estimate };
+// EnFace changes the live en face view of the running session:
+//   {"command":"enFace","enabled":true,"excludedDepthSamples":30}
+enum class WebCommandType { Start, Stop, Save, Estimate, EnFace };
 
 struct WebCommand {
     WebCommandType type = WebCommandType::Stop;
@@ -79,6 +83,10 @@ struct WebCommand {
     // Estimate only: why the configuration could not be converted, for the
     // estimate reply rather than an error message.
     std::string configError;
+    // EnFace only. The excluded depth is checked against the running
+    // session's depth by OctSession::requestEnFace().
+    bool enFaceEnabled = false;
+    std::size_t enFaceExcludedDepthSamples = 0;
 };
 
 // The A-line rate travels in kHz, as its field is labelled, and is stored in
@@ -127,6 +135,22 @@ std::string webConfigMessage(const OctSessionConfig& config, OctWebAppState stat
 std::string webStatsMessage(const OctSessionStats& stats, OctWebAppState state);
 
 std::string webCaptureEstimateMessage(const WebCommand& command);
+
+// Binary en face packet. Byte 0..3 are zero, which a B-scan preview packet
+// can never start with (its first field is a non-zero width), so the two
+// share the socket unambiguously and an older page simply ignores it:
+//   bytes  0..3    0                       uint32 little-endian (marker)
+//   bytes  4..7    kWebEnFacePacketKind    uint32 little-endian
+//   bytes  8..11   width   (active A-lines) uint32 little-endian
+//   bytes 12..15   height  (Y steps)        uint32 little-endian
+//   bytes 16..19   bytesPerLine             uint32 little-endian
+//   bytes 20..27   sequence                 uint64 little-endian
+//   bytes 28..31   excluded depth samples   uint32 little-endian
+//   bytes 32..     grayscale pixels, height rows of bytesPerLine bytes
+// Empty when the frame cannot be represented.
+constexpr std::uint32_t kWebEnFacePacketKind = 1;
+constexpr std::size_t kWebEnFaceHeaderBytes = 32;
+std::vector<std::uint8_t> webEnFacePacket(const OctEnFaceFrame& frame);
 
 std::string webErrorMessage(const std::string& text);
 

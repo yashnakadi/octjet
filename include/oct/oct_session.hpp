@@ -2,6 +2,7 @@
 
 // The live OCT runtime, shared by every frontend.
 
+#include "oct/en_face.hpp"
 #include "oct/oct_preview.hpp"
 #include "oct/preview_scheduler.hpp"
 #include "oct/processing_error.hpp"
@@ -73,6 +74,9 @@ struct OctSessionConfig {
     // Target live preview rate. The rate actually achieved is additionally
     // bounded by the physical B-scan rate and by the display path.
     double previewRateHz = kDefaultPreviewRateHz;
+
+    bool enFaceEnabled = false;
+    std::size_t enFaceExcludedDepthSamples = kDefaultEnFaceExcludedDepthSamples;
 };
 
 class PendingDispersionRequest {
@@ -99,6 +103,9 @@ GalvoScanParameters galvoScanFor(const OctSessionConfig& config);
 std::size_t totalBScansPerVolume(const OctSessionConfig& config);
 
 RawCapturePlan capturePlanFor(const OctSessionConfig& config);
+
+// Active A-lines x Y steps, repeats per Y step, and reconstructed depth.
+EnFaceGeometry enFaceGeometryFor(const OctSessionConfig& config);
 
 // The volume-interval schedule from the configured scan geometry (lead-in +
 // active + flyback lines at aLineRateHz, Y steps x repeated B-scans) and
@@ -218,8 +225,17 @@ struct OctSessionStats {
     // GPU preview conversion.
     double previewConversionMeanMs = 0.0;
 
+    std::uint64_t intervalEnFaceBScans = 0;
+    double enFaceMeanMs = 0.0;
+    double enFaceAmortizedMeanMs = 0.0;
+    bool enFaceEnabled = false;
+    std::uint64_t enFaceProjections = 0;
+    std::uint64_t enFaceDiscarded = 0;
+
+    // Total GPU time per B-scan: the reconstruction stages plus the amortized
+    // display work (preview conversion and, when on, en face projection).
     double gpuProcessingMeanMs() const noexcept {
-        return gpuPipelineMeanMs + previewConversionAmortizedMeanMs;
+        return gpuPipelineMeanMs + previewConversionAmortizedMeanMs + enFaceAmortizedMeanMs;
     }
 
     // Processing CAPACITY implied by the mean worker-thread wall-clock
@@ -271,6 +287,10 @@ private:
     double previewDownloadSumMs_;
     double previewDownloadMaxMs_;
 
+    // En face GPU time and the B-scans it was measured on.
+    double enFaceSumMs_;
+    std::uint64_t enFaceBScans_;
+
     // Host frame preparation happens only when a frontend is listening, so it
     // is counted separately from the previews themselves.
     std::uint64_t hostFrames_;
@@ -295,6 +315,9 @@ public:
 
     // The host-side preview frame built for a frontend.
     void addPreviewHostFrame(double hostFrameMs);
+
+    // The en face stage of one projected B-scan.
+    void addEnFace(double enFaceMs);
 
     std::uint64_t frameCount() const noexcept {
         return static_cast<std::uint64_t>(processingSamplesMs_.size());
@@ -339,6 +362,10 @@ private:
 
     std::atomic<bool> stopRequested_;
     std::atomic<bool> saveRequested_;
+
+    // packEnFaceControl(): the switch and the excluded depth in one word, so
+    // the acquisition thread reads a consistent pair without a lock.
+    std::atomic<std::uint64_t> enFaceControl_;
 
     PendingDispersionRequest pendingDispersion_;
 
@@ -408,6 +435,10 @@ public:
     // Arms the finite raw capture.
     void requestSave() { saveRequested_.store(true); }
     bool saveRequested() const { return saveRequested_.load(); }
+
+    // Turns the live en face projection on or off and sets the excluded depth.
+    void requestEnFace(bool enabled, std::size_t excludedDepthSamples);
+    EnFaceControl enFaceControl() const;
 
     // Asks for a new dispersion pair to be used from the next B-scan on.
     void requestDispersion(float c2, float c3);

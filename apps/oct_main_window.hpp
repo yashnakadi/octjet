@@ -4,8 +4,10 @@
 
 #include <QImage>
 #include <QMainWindow>
+#include <QPixmap>
 #include <QString>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -44,6 +46,8 @@ signals:
 private slots:
     void onDispersionEdited();
     void onYStepsChanged();
+    void onEnFaceToggled(bool checked);
+    void onExcludedDepthEdited();
     void updateCaptureEstimate();
     void onBrowse();
     void onBrowseOutput();
@@ -82,6 +86,10 @@ private:
     QLabel* actualIntervalLabel_ = nullptr;
     QLabel* totalDurationLabel_ = nullptr;
 
+    // Display: the live en face view.
+    QPushButton* enFaceButton_ = nullptr;
+    QLineEdit* excludedDepthEdit_ = nullptr;
+
     QPushButton* browseButton_ = nullptr;
     QPushButton* browseOutputButton_ = nullptr;
     QPushButton* startButton_ = nullptr;
@@ -94,6 +102,7 @@ private:
     QLabel* statusLabel_ = nullptr;
     QLabel* processingLabel_ = nullptr;
     QLabel* previewLabel_ = nullptr;
+    QLabel* enFaceLabel_ = nullptr;
     QLabel* messageLabel_ = nullptr;
 
     // The session and the thread running it.
@@ -120,6 +129,18 @@ private:
     std::uint64_t previewsDisplayed_ = 0;
     std::uint64_t previewsReplaced_ = 0;
 
+    // The images on screen, kept so a toggle redraws at once. GUI thread
+    // only.
+    QPixmap lastBScan_;
+    bool hasBScan_ = false;
+    QImage enFaceImage_;
+    bool hasEnFace_ = false;
+    std::uint64_t enFaceSequence_ = 0;
+    bool enFaceOn_ = false;
+    // The excluded depth the running session was last given, so an
+    // unchanged field does not restart the projection.
+    std::size_t sessionExcludedDepth_ = 0;
+
     void buildUi();
     // `requireCalibration` is false only for the capture estimate, which
     // needs the geometry but not a calibration file.
@@ -127,6 +148,12 @@ private:
     void setControlState(oct::OctControlState state);
     void setConfigEnabled(bool enabled);
     void applyYStepRule(bool configurationEnabled);
+    // Draws the live image area: the full B-scan view with en face off
+    // (unchanged), or the split view with it on.
+    void renderLiveImage();
+    void clearEnFace();
+    // Whole number below depthBins, for Start and for a live change.
+    bool readExcludedDepth(std::size_t depthBins, std::size_t& value, QString& error) const;
     void setStatus(const QString& text);
     void showMessage(const QString& text, bool warning);
     void joinWorker();

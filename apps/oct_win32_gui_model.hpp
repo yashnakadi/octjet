@@ -71,6 +71,9 @@ struct CaptureEstimateText {
 
 CaptureEstimateText captureEstimateText(const ConfigFieldText& fields);
 
+bool parseExcludedDepthSamples(const std::wstring& text, std::size_t depthBins, std::size_t& value,
+    std::wstring& error);
+
 // OctMainWindow::onDispersionEdited: both values must parse.
 bool parseDispersion(const std::wstring& c2Text, const std::wstring& c3Text, float& c2, float& c3);
 
@@ -89,6 +92,8 @@ std::wstring statusText(const std::wstring& state);
 std::wstring processingText(const oct::OctSessionStats& stats);
 std::wstring previewText(const oct::OctSessionStats& stats, std::uint64_t previewsDisplayed,
     std::uint64_t previewsReplaced);
+// The Qt "En face:" label.
+std::wstring enFaceText(const oct::OctSessionStats& stats);
 
 // '\n' to "\r\n", which a multi-line EDIT control needs.
 std::wstring toWindowsNewlines(const std::wstring& text);
@@ -106,6 +111,31 @@ struct Rect {
 // destination, centered: Qt::KeepAspectRatio in a center-aligned QLabel.
 // Empty when either size is not positive.
 Rect fitPreservingAspect(int sourceWidth, int sourceHeight, int destinationWidth, int destinationHeight);
+
+// The live image area with en face on: two equal halves, top and bottom.
+//   bScanImage    where the whole B-scan is drawn: exactly the en face-off
+//                 placement (fitPreservingAspect over the whole view), so the
+//                 B-scan is neither moved nor rescaled
+//   bScanSection  the upper half, the only part the B-scan may paint: its
+//                 lower half is cropped, not compressed
+//   enFaceSection the lower half, where the en face replaces the B-scan
+//   enFaceImage   the en face, fitted inside enFaceSection with its own
+//                 aspect ratio (empty without an image)
+// The view keeps its overall size. Coordinates are relative to the view.
+struct EnFaceSplitLayout {
+    Rect bScanImage;
+    Rect bScanSection;
+    Rect enFaceSection;
+    Rect enFaceImage;
+};
+
+EnFaceSplitLayout enFaceSplitLayout(int bScanWidth, int bScanHeight, int enFaceWidth, int enFaceHeight,
+    int viewWidth, int viewHeight);
+
+// The labels drawn on the two halves.
+std::wstring bScanSectionLabel();     // "B-scan (upper half)"
+std::wstring enFaceSectionLabel();    // "En face"
+std::wstring enFaceWaitingText();     // "En face: waiting for a complete volume"
 
 // The camera runs in 10-bit mode: the plot has a fixed 0..1023 vertical
 // range, as in spectrum_plot_widget.hpp.

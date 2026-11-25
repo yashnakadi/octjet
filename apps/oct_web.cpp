@@ -106,6 +106,9 @@ int main() {
         // joins mid-run sees the configuration the run is actually using.
         oct::OctSessionConfig currentConfig = defaultSessionConfig();
 
+        // The sequence of the en face image last handed to the socket.
+        std::uint64_t lastEnFaceSequence = 0;
+
         auto publishState = [&server, &appState]() {
             server.publish(oct::webStateMessage(appState));
         };
@@ -152,6 +155,7 @@ int main() {
             }
 
             currentConfig = config;
+            lastEnFaceSequence = 0;
 
             session->setStateCallback([&ioContext, &appState, &publishState, &publishConfig](
                     oct::OctSessionState state) {
@@ -182,16 +186,24 @@ int main() {
                 });
             });
 
-            // Every preview the session generates is sent.
-            session->setPreviewCallback([&ioContext, &server](oct::OctSession::PreviewFramePtr frame) {
+            session->setPreviewCallback([&ioContext, &server, &lastEnFaceSequence](
+                    oct::OctSession::PreviewFramePtr frame) {
                 if (!frame) {
                     return;
                 }
 
-                boost::asio::post(ioContext, [&server, frame]() {
+                boost::asio::post(ioContext, [&server, &lastEnFaceSequence, frame]() {
                     std::vector<std::uint8_t> packet = makePreviewPacket(*frame);
                     if (!packet.empty()) {
                         server.publishBinary(std::move(packet));
+                    }
+
+                    if (frame->enFace && frame->enFace->sequence != lastEnFaceSequence) {
+                        std::vector<std::uint8_t> enFacePacket = oct::webEnFacePacket(*frame->enFace);
+                        if (!enFacePacket.empty()) {
+                            lastEnFaceSequence = frame->enFace->sequence;
+                            server.publishEnFace(std::move(enFacePacket));
+                        }
                     }
                 });
             });
@@ -293,6 +305,24 @@ int main() {
                 stopSession();
                 return;
 
+            case oct::WebCommandType::EnFace:
+                if (!session) {
+                    server.publish(oct::webErrorMessage("there is no running session"));
+                    return;
+                }
+                try {
+                    // Validates the depth against the running geometry and takes effect at the next B-scan.
+                    session->requestEnFace(command.enFaceEnabled, command.enFaceExcludedDepthSamples);
+                } catch (const std::exception& e) {
+                    server.publish(oct::webErrorMessage(e.what()));
+                    return;
+                }
+                // So a browser that joins now shows the live setting.
+                currentConfig.enFaceEnabled = command.enFaceEnabled;
+                currentConfig.enFaceExcludedDepthSamples = command.enFaceExcludedDepthSamples;
+                publishConfig();
+                return;
+
             case oct::WebCommandType::Save: {
                 const std::string saveRejection = oct::webSaveRejection(session->config());
                 if (!saveRejection.empty()) {
@@ -310,7 +340,8 @@ int main() {
 
         // A new browser is told the state and handed the current
         // configuration, so the form is initialized from the server.
-        server.setConnectCallback([&publishState, &publishConfig]() {
+        server.setConnectCallback([&publishState, &publishConfig, &lastEnFaceSequence]() {
+            lastEnFaceSequence = 0;
             publishState();
             publishConfig();
         });

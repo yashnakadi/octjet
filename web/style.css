@@ -111,6 +111,77 @@ body {
        it in the remaining space. */
     max-width: 850px;
     margin: 0 auto;
+    /* Anchors the en face overlay; no effect on the layout itself. */
+    position: relative;
+}
+
+/* --- En face ---------------------------------------------------------- */
+
+/* Absent unless .en-face-on is set, so the B-scan view is exactly as before.
+   When on, the panel covers the lower half of the B-scan canvas inside its
+   1px border: the B-scan keeps its size and position and is cropped at the
+   midline, and the display area keeps its overall dimensions. */
+.en-face-panel {
+    display: none;
+    position: absolute;
+    top: 50%;
+    right: 1px;
+    bottom: 1px;
+    left: 1px;
+    align-items: center;
+    justify-content: center;
+    background: #000000;
+    border-top: 1px solid #6b7280;
+}
+
+.canvas-frame.en-face-on .en-face-panel {
+    display: flex;
+}
+
+#enFace {
+    display: block;
+    width: 100%;
+    height: 100%;
+    /* Scales to the half while keeping the image's own aspect ratio. */
+    object-fit: contain;
+    image-rendering: pixelated;
+    visibility: hidden;
+}
+
+.en-face-panel.has-image #enFace {
+    visibility: visible;
+}
+
+.en-face-waiting {
+    position: absolute;
+    font-size: 12px;
+    color: #9ca3af;
+}
+
+.en-face-panel.has-image .en-face-waiting {
+    display: none;
+}
+
+.view-label {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.6);
+    color: #e5e7eb;
+    font-size: 11px;
+    pointer-events: none;
+}
+
+#bscanViewLabel {
+    display: none;
+    top: 7px;
+    left: 7px;
+}
+
+.canvas-frame.en-face-on #bscanViewLabel {
+    display: block;
 }
 
 #preview {
@@ -330,6 +401,19 @@ body {
     background: #f3f4f6;
     border-color: var(--border-soft);
     cursor: default;
+}
+
+/* After the generic hover rule, so a pressed toggle stays visibly pressed. */
+.button-toggle[aria-pressed="true"]:not(:disabled) {
+    background: #e0f2fe;
+    border-color: #7dd3fc;
+    color: #075985;
+}
+
+.display-controls {
+    display: grid;
+    grid-template-columns: 1fr;
+    margin-bottom: 10px;
 }
 
 /* --- Status bar ------------------------------------------------------- */

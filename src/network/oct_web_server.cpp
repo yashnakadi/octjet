@@ -55,8 +55,11 @@ private:
     // Received data
     beast::flat_buffer buffer_;
 
+    enum class Kind { Text, Preview, EnFace };
+
     struct OutgoingMessage {
         bool binary = false;
+        Kind kind = Kind::Text;
         std::vector<std::uint8_t> payload;
     };
 
@@ -143,7 +146,7 @@ private:
             return;
         }
 
-        if (outgoing_.front().binary) {
+        if (outgoing_.front().kind == Kind::Preview) {
             previewPending_ = false;
         }
 
@@ -193,6 +196,32 @@ public:
                 self->previewPending_ = true;
                 OutgoingMessage entry;
                 entry.binary = true;
+                entry.kind = Kind::Preview;
+                entry.payload = std::move(bytes);
+                const bool idle = self->outgoing_.empty();
+                self->outgoing_.push_back(std::move(entry));
+                if (idle) {
+                    self->writeFront();
+                }
+            });
+    }
+
+    // At most one en face image waits behind the message being written. A
+    // newer one replaces a queued one in place. The front entry is never
+    // touched, because its payload is being written.
+    void sendEnFace(std::vector<std::uint8_t> message) {
+        net::post(stream_.get_executor(),
+            [self = shared_from_this(), bytes = std::move(message)]() mutable {
+                for (std::size_t i = 1; i < self->outgoing_.size(); i++) {
+                    if (self->outgoing_[i].kind == Kind::EnFace) {
+                        self->outgoing_[i].payload = std::move(bytes);
+                        return;
+                    }
+                }
+
+                OutgoingMessage entry;
+                entry.binary = true;
+                entry.kind = Kind::EnFace;
                 entry.payload = std::move(bytes);
                 const bool idle = self->outgoing_.empty();
                 self->outgoing_.push_back(std::move(entry));
@@ -417,6 +446,14 @@ void OctWebServer::publishBinary(std::vector<std::uint8_t> message) {
     net::post(ioContext_, [this, bytes = std::move(message)]() mutable {
         if (const std::shared_ptr<WebSocketSession> client = client_.lock()) {
             client->sendBinary(std::move(bytes));
+        }
+    });
+}
+
+void OctWebServer::publishEnFace(std::vector<std::uint8_t> message) {
+    net::post(ioContext_, [this, bytes = std::move(message)]() mutable {
+        if (const std::shared_ptr<WebSocketSession> client = client_.lock()) {
+            client->sendEnFace(std::move(bytes));
         }
     });
 }

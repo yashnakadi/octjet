@@ -22,10 +22,20 @@
 
                 <section class="preview-panel">
                     <h2>B-scan Preview</h2>
-                    <div class="canvas-frame">
+                    <div id="canvasFrame" class="canvas-frame">
                         <!-- Internal resolution comes from each incoming packet;
                              CSS only scales how it is displayed. -->
                         <canvas id="preview" width="16" height="16"></canvas>
+                        <!-- En face mode only. The B-scan canvas above is not
+                             touched: the en face panel covers its lower half,
+                             so the B-scan is cropped, never rescaled, and the
+                             display area keeps its size. -->
+                        <span id="bscanViewLabel" class="view-label">B-scan (upper half)</span>
+                        <div id="enFacePanel" class="en-face-panel">
+                            <canvas id="enFace" width="16" height="16"></canvas>
+                            <span class="view-label">En face</span>
+                            <span id="enFaceWaiting" class="en-face-waiting">Waiting for a complete volume</span>
+                        </div>
                     </div>
                 </section>
 
@@ -113,6 +123,14 @@
                             <span class="stat-label">Conversion amortized</span>
                             <span class="stat-value" data-stat="conversionAmortizedMeanMs" data-unit="ms-bscan">&ndash;</span>
                         </div>
+                        <div class="stat-row">
+                            <span class="stat-label">En face projection</span>
+                            <span class="stat-value" data-stat="enFaceMeanMs" data-unit="ms-bscan">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">En face amortized</span>
+                            <span class="stat-value" data-stat="enFaceAmortizedMeanMs" data-unit="ms-bscan">&ndash;</span>
+                        </div>
                     </section>
 
                     <section class="panel-section">
@@ -153,6 +171,14 @@
                             <span class="stat-label">Host frame, max</span>
                             <span class="stat-value" data-stat="hostMaxMs" data-unit="ms">&ndash;</span>
                         </div>
+                        <div class="stat-row">
+                            <span class="stat-label">En face projections</span>
+                            <span class="stat-value" data-stat="enFaceProjections" data-unit="count">&ndash;</span>
+                        </div>
+                        <div class="stat-row">
+                            <span class="stat-label">En face discarded</span>
+                            <span class="stat-value" data-stat="enFaceDiscarded" data-unit="count">&ndash;</span>
+                        </div>
                     </section>
 
                 </div>
@@ -172,6 +198,25 @@
                         <button id="save" type="button" class="button button-save" disabled>Save</button>
                     </div>
                     <p id="message" class="message"></p>
+                </section>
+
+                <section class="panel-section">
+                    <h2>Display</h2>
+                    <div class="display-controls">
+                        <button id="enFaceToggle" type="button" class="button button-toggle"
+                                aria-pressed="false" disabled>En Face</button>
+                    </div>
+                    <div class="field">
+                        <label for="cfg-enFaceExcludedDepthSamples">Excluded Depth Samples</label>
+                        <!-- data-live: stays editable during a run, like the
+                             toggle; a committed change applies immediately. -->
+                        <input id="cfg-enFaceExcludedDepthSamples" type="number" min="0" step="1"
+                               data-config="enFaceExcludedDepthSamples" data-kind="count" data-live="true">
+                        <p class="hint">Initial depth samples left out of the en face average only;
+                            the B-scan and saved data keep them. Must be smaller than half the
+                            spectral samples. The en face image is the mean linear intensity of each
+                            active A-line, one row per Y step, repeats averaged.</p>
+                    </div>
                 </section>
 
                 <section class="panel-section">

@@ -6,6 +6,8 @@
 #include "oct/device_frame_buffer.hpp"
 #include "oct/device_image_buffer.hpp"
 #include "oct/dispersion.hpp"
+#include "oct/en_face.hpp"
+#include "oct/en_face_projection.hpp"
 #include "oct/image_formation.hpp"
 #include "oct/k_linearization.hpp"
 #include "oct/oct_preview.hpp"
@@ -60,6 +62,11 @@ struct OctPipelineTiming {
     bool previewGenerated = false;
     double previewConversionMs = 0.0;
 
+    // The optional en face stage.
+    bool enFaceProjected = false;
+    bool enFaceCompletedVolume = false;
+    double enFaceMs = 0.0;
+
     // The four always-run stages, excluding preview conversion.
     double pipelineMs() const noexcept {
         return backgroundMs + spectralPreprocessingMs + fftMs + imageFormationMs;
@@ -82,6 +89,7 @@ private:
     cuda_helpers::CudaEvent afterFftEvent_;
     cuda_helpers::CudaEvent afterImageEvent_;
     cuda_helpers::CudaEvent afterPreviewEvent_;
+    cuda_helpers::CudaEvent afterEnFaceEvent_;
 
     // Published only after the frame's synchronization has succeeded.
     OctPipelineTiming lastTiming_;
@@ -94,12 +102,15 @@ private:
     DeviceImageBuffer imageBuffer_;
     CudaPreviewConverter previewConverter_;
 
+    // The image former's floor, reused by the en face logarithm.
+    float magnitudeEpsilon_;
+
+    // Created by enableEnFaceProjection(), only for runs that display images.
+    std::unique_ptr<CudaEnFaceProjector> enFaceProjector_;
+
 public:
-    CudaOctPipeline(FrameDimensions dims,
-                    const InterpolationMap& interpolationMap,
-                    const SpectralWindow& window,
-                    DispersionCoefficients dispersion,
-                    float magnitudeEpsilon = kDefaultMagnitudeEpsilon);
+    CudaOctPipeline(FrameDimensions dims, const InterpolationMap& interpolationMap, const SpectralWindow& window,
+        DispersionCoefficients dispersion, float magnitudeEpsilon = kDefaultMagnitudeEpsilon);
     ~CudaOctPipeline();
     CudaOctPipeline(CudaOctPipeline&&) = delete;
     CudaOctPipeline& operator=(CudaOctPipeline&&) = delete;
@@ -116,8 +127,25 @@ public:
 
     // Runs the whole pipeline and leaves the result in imageBuffer().
     // The frame dimensions must match the ones given at construction.
-    // Everything stays on the GPU: this never transfers to the host.
-    void processToDevice(const CudaRawFrameView& frame, bool generatePreview = false);
+    // Everything stays on the GPU: this never transfers to the host, except
+    // the finished en face image of a step that completes a volume, which is
+    // copied into enFaceHostPixels() before this returns.
+    void processToDevice(const CudaRawFrameView& frame, bool generatePreview = false,
+        const EnFaceFrameStep& enFace = EnFaceFrameStep());
+
+    // Allocates the en face stage for this volume geometry: the image is
+    // activeLines wide and yStepsPerVolume high.
+    void enableEnFaceProjection(std::size_t yStepsPerVolume, std::size_t bScansPerYStep);
+    bool enFaceProjectionEnabled() const noexcept { return enFaceProjector_ != nullptr; }
+    std::size_t enFaceWidth() const noexcept { return enFaceProjector_ ? enFaceProjector_->width() : 0; }
+    std::size_t enFaceHeight() const noexcept { return enFaceProjector_ ? enFaceProjector_->height() : 0; }
+
+    // The en face image of the most recent processToDevice() whose step
+    // completed a volume. Pinned host memory owned by the pipeline;
+    // overwritten by the next completed volume. Null when not enabled.
+    const std::uint8_t* enFaceHostPixels() const noexcept {
+        return enFaceProjector_ ? enFaceProjector_->hostPixels() : nullptr;
+    }
 
     // GPU stage times for the most recent successful processToDevice().
     const OctPipelineTiming& lastTiming() const noexcept { return lastTiming_; }

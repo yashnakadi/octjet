@@ -3,16 +3,20 @@
 #include "spectrum_plot_widget.hpp"
 
 #include <QCloseEvent>
+#include <QColor>
 #include <QFileDialog>
+#include <QFontMetrics>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -29,6 +33,23 @@ constexpr int kMinimumImageWidth = 512;
 constexpr int kMinimumImageHeight = 512;
 
 constexpr int kMinimumStatusHeight = 180;
+
+// The image label's colours (its style sheet) and, for the split view, the
+// section labels and the line between the halves.
+const QColor kImageBackground(0x10, 0x10, 0x10);
+const QColor kImageText(0x80, 0x80, 0x80);
+const QColor kSectionLabelText(0xE0, 0xE0, 0xE0);
+const QColor kSectionLabelBackground(0x00, 0x00, 0x00);
+const QColor kDivider(0x60, 0x60, 0x60);
+
+void drawSectionLabel(QPainter& painter, const QPoint& topLeft, const QString& text) {
+    const QFontMetrics metrics = painter.fontMetrics();
+    const int padding = 4;
+    const QRect box(topLeft, QSize(metrics.horizontalAdvance(text) + 2 * padding, metrics.height() + 2));
+    painter.fillRect(box, kSectionLabelBackground);
+    painter.setPen(kSectionLabelText);
+    painter.drawText(box.adjusted(padding, 1, -padding, -1), Qt::AlignLeft | Qt::AlignVCenter, text);
+}
 
 QString stateName(oct::OctSessionState state) {
     switch (state) {
@@ -191,6 +212,26 @@ void OctMainWindow::buildUi() {
     captureLayout->addRow(QStringLiteral("Estimated total duration (s):"), totalDurationLabel_);
     leftLayout->addWidget(captureBox);
 
+    QGroupBox* const displayBox = new QGroupBox(QStringLiteral("Display"), leftPanel);
+    QFormLayout* const displayLayout = new QFormLayout(displayBox);
+    enFaceButton_ = new QPushButton(QStringLiteral("En Face"), displayBox);
+    enFaceButton_->setCheckable(true);
+    enFaceButton_->setToolTip(QStringLiteral(
+        "Splits the live image: the upper half of the B-scan view stays as it is (the lower half is "
+        "cropped, not compressed) and the en face projection of the latest complete volume replaces "
+        "the lower half. Each en face pixel is the mean linear intensity of one active A-line; each "
+        "row is one Y step, with repeated B-scans averaged. Can be switched during a run; the first "
+        "projection starts at the next volume boundary. Independent of raw capture."));
+    excludedDepthEdit_ = new QLineEdit(QString::number(
+        static_cast<qulonglong>(oct::kDefaultEnFaceExcludedDepthSamples)), displayBox);
+    excludedDepthEdit_->setToolTip(QStringLiteral(
+        "Initial depth samples left out of the en face average only; the B-scan and saved data keep "
+        "them. Must be smaller than the reconstructed depth (spectral samples / 2). Enter or leaving "
+        "the field applies a change during a run."));
+    displayLayout->addRow(QStringLiteral("View:"), enFaceButton_);
+    displayLayout->addRow(QStringLiteral("Excluded Depth Samples:"), excludedDepthEdit_);
+    leftLayout->addWidget(displayBox);
+
     QWidget* const buttonRow = new QWidget(leftPanel);
     QHBoxLayout* const buttonLayout = new QHBoxLayout(buttonRow);
     buttonLayout->setContentsMargins(0, 0, 0, 0);
@@ -221,12 +262,14 @@ void OctMainWindow::buildUi() {
     statusLabel_ = new QLabel(QStringLiteral("Idle"), statusContent);
     processingLabel_ = new QLabel(QStringLiteral("Processing: no data yet"), statusContent);
     previewLabel_ = new QLabel(QStringLiteral("Preview: no data yet"), statusContent);
+    enFaceLabel_ = new QLabel(QStringLiteral("En face: no data yet"), statusContent);
     messageLabel_ = new QLabel(QString(), statusContent);
     processingLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     messageLabel_->setWordWrap(true);
     statusLayout->addWidget(statusLabel_);
     statusLayout->addWidget(processingLabel_);
     statusLayout->addWidget(previewLabel_);
+    statusLayout->addWidget(enFaceLabel_);
     statusLayout->addWidget(messageLabel_);
     statusLayout->addStretch(1);
 
@@ -253,6 +296,8 @@ void OctMainWindow::buildUi() {
     connect(c2Edit_, &QLineEdit::editingFinished, this, &OctMainWindow::onDispersionEdited);
     connect(c3Edit_, &QLineEdit::editingFinished, this, &OctMainWindow::onDispersionEdited);
     connect(yStepsPerVolumeEdit_, &QLineEdit::textChanged, this, &OctMainWindow::onYStepsChanged);
+    connect(enFaceButton_, &QPushButton::toggled, this, &OctMainWindow::onEnFaceToggled);
+    connect(excludedDepthEdit_, &QLineEdit::editingFinished, this, &OctMainWindow::onExcludedDepthEdited);
 
     // Every field that can change the geometry, rate, volumes, or interval
     // recalculates the estimate.
@@ -474,6 +519,150 @@ void OctMainWindow::onYStepsChanged() {
     applyYStepRule(true);
 }
 
+bool OctMainWindow::readExcludedDepth(std::size_t depthBins, std::size_t& value, QString& error) const {
+    bool ok = false;
+    const qulonglong parsed = excludedDepthEdit_->text().trimmed().toULongLong(&ok);
+    if (!ok) {
+        error = QStringLiteral("Excluded Depth Samples must be a whole number.");
+        return false;
+    }
+
+    if (depthBins == 0 || parsed >= static_cast<qulonglong>(depthBins)) {
+        error = QStringLiteral("Excluded Depth Samples must be smaller than the reconstructed depth (%1 samples).")
+            .arg(static_cast<qulonglong>(depthBins));
+        return false;
+    }
+
+    value = static_cast<std::size_t>(parsed);
+    return true;
+}
+
+void OctMainWindow::onEnFaceToggled(bool checked) {
+    if (running_ && session_) {
+        std::size_t excludedDepth = 0;
+        QString error;
+        bool accepted = readExcludedDepth(session_->depthBins(), excludedDepth, error);
+        if (accepted) {
+            try {
+                // Only stores the request; the worker thread owns every CUDA call.
+                session_->requestEnFace(checked, excludedDepth);
+                sessionExcludedDepth_ = excludedDepth;
+            } catch (const std::exception& e) {
+                error = QString::fromUtf8(e.what());
+                accepted = false;
+            }
+        }
+
+        if (!accepted) {
+            // Nothing is changed: the button goes back to the running state.
+            const QSignalBlocker blocker(enFaceButton_);
+            enFaceButton_->setChecked(enFaceOn_);
+            showMessage(error, true);
+            return;
+        }
+    }
+
+    enFaceOn_ = checked;
+    if (checked) {
+        // A projection is shown only once one completes with this setting.
+        clearEnFace();
+    }
+    // Immediate, with the B-scan already held: off restores the full view.
+    renderLiveImage();
+}
+
+void OctMainWindow::onExcludedDepthEdited() {
+    if (!running_ || !session_) {
+        // Checked at Start.
+        return;
+    }
+
+    std::size_t excludedDepth = 0;
+    QString error;
+    if (!readExcludedDepth(session_->depthBins(), excludedDepth, error)) {
+        showMessage(error, true);
+        return;
+    }
+    if (excludedDepth == sessionExcludedDepth_) {
+        return;
+    }
+
+    try {
+        session_->requestEnFace(enFaceOn_, excludedDepth);
+    } catch (const std::exception& e) {
+        showMessage(QString::fromUtf8(e.what()), true);
+        return;
+    }
+    sessionExcludedDepth_ = excludedDepth;
+    clearEnFace();
+    renderLiveImage();
+}
+
+void OctMainWindow::clearEnFace() {
+    hasEnFace_ = false;
+    enFaceSequence_ = 0;
+    enFaceImage_ = QImage();
+}
+
+void OctMainWindow::renderLiveImage() {
+    if (!enFaceOn_) {
+        // The original view, exactly as before en face existed.
+        if (hasBScan_) {
+            imageLabel_->setPixmap(
+                lastBScan_.scaled(imageLabel_->size(), Qt::KeepAspectRatio, Qt::FastTransformation));
+        } else {
+            imageLabel_->clear();
+            imageLabel_->setText(QStringLiteral("Live B-scan"));
+        }
+        return;
+    }
+
+    // Split view: two equal halves of the same area.
+    const QSize area = imageLabel_->size();
+    if (area.width() <= 0 || area.height() <= 0) {
+        return;
+    }
+
+    QPixmap canvas(area);
+    canvas.fill(kImageBackground);
+    QPainter painter(&canvas);
+
+    const int upperHeight = area.height() / 2;
+    const QRect upper(0, 0, area.width(), upperHeight);
+    const QRect lower(0, upperHeight, area.width(), area.height() - upperHeight);
+
+    if (hasBScan_) {
+        // The very pixmap and position the full view uses (centered, aspect
+        // kept), clipped at the midline: the lower half is cropped, not
+        // compressed.
+        const QPixmap scaled = lastBScan_.scaled(area, Qt::KeepAspectRatio, Qt::FastTransformation);
+        const QPoint origin((area.width() - scaled.width()) / 2, (area.height() - scaled.height()) / 2);
+        painter.setClipRect(upper);
+        painter.drawPixmap(origin, scaled);
+        painter.setClipping(false);
+    } else {
+        painter.setPen(kImageText);
+        painter.drawText(upper, Qt::AlignCenter, QStringLiteral("Live B-scan"));
+    }
+
+    if (hasEnFace_) {
+        const QPixmap enFace = QPixmap::fromImage(enFaceImage_).scaled(lower.size(), Qt::KeepAspectRatio,
+            Qt::FastTransformation);
+        painter.drawPixmap(lower.left() + (lower.width() - enFace.width()) / 2,
+            lower.top() + (lower.height() - enFace.height()) / 2, enFace);
+    } else {
+        painter.setPen(kImageText);
+        painter.drawText(lower, Qt::AlignCenter, QStringLiteral("En face: waiting for a complete volume"));
+    }
+
+    painter.fillRect(QRect(0, upperHeight, area.width(), 1), kDivider);
+    drawSectionLabel(painter, QPoint(upper.left() + 4, upper.top() + 4), QStringLiteral("B-scan (upper half)"));
+    drawSectionLabel(painter, QPoint(lower.left() + 4, lower.top() + 5), QStringLiteral("En face"));
+    painter.end();
+
+    imageLabel_->setPixmap(canvas);
+}
+
 void OctMainWindow::setControlState(oct::OctControlState state) {
     controlState_ = state;
     const oct::OctControlEnables enables = oct::controlEnablesFor(state, captureEnabledForRun_);
@@ -510,6 +699,16 @@ void OctMainWindow::onStart() {
         return;
     }
 
+    // The en face view the run starts with; the button and the depth stay
+    // live during the run.
+    std::size_t excludedDepth = 0;
+    if (!readExcludedDepth(config.spectralSamples / 2, excludedDepth, error)) {
+        showMessage(error, true);
+        return;
+    }
+    config.enFaceEnabled = enFaceOn_;
+    config.enFaceExcludedDepthSamples = excludedDepth;
+
     try {
         session_.reset(new oct::OctSession(config));
     } catch (const std::exception& e) {
@@ -524,6 +723,10 @@ void OctMainWindow::onStart() {
 
     previewsDisplayed_ = 0;
     previewsReplaced_ = 0;
+    // No projection from an earlier run, or an earlier geometry, is shown.
+    clearEnFace();
+    sessionExcludedDepth_ = excludedDepth;
+    enFaceLabel_->setText(QStringLiteral("En face: no data yet"));
     {
         std::lock_guard<std::mutex> lock(previewMutex_);
         latestPreview_.reset();
@@ -630,10 +833,26 @@ void OctMainWindow::onPreviewReady() {
         QImage::Format_Grayscale8);
 
     // Qt-owned from here on.
-    const QPixmap pixmap = QPixmap::fromImage(image);
+    lastBScan_ = QPixmap::fromImage(image);
+    hasBScan_ = true;
+
+    // The preview carries the latest projection made with the current
+    // settings, or none. Copied only when it is new.
+    if (frame->enFace) {
+        const oct::OctEnFaceFrame& enFace = *frame->enFace;
+        if (!hasEnFace_ || enFace.sequence != enFaceSequence_) {
+            enFaceImage_ = QImage(enFace.pixels.data(), static_cast<int>(enFace.width),
+                static_cast<int>(enFace.height), static_cast<int>(enFace.bytesPerLine),
+                QImage::Format_Grayscale8).copy();
+            enFaceSequence_ = enFace.sequence;
+            hasEnFace_ = true;
+        }
+    } else {
+        clearEnFace();
+    }
 
     previewsDisplayed_++;
-    imageLabel_->setPixmap(pixmap.scaled(imageLabel_->size(), Qt::KeepAspectRatio, Qt::FastTransformation));
+    renderLiveImage();
 
     spectrumPlot_->setSpectrum(frame->rawSpectrum, frame->spectrumALine);
 }
@@ -694,6 +913,20 @@ void OctMainWindow::onStatsReady(oct::OctSessionStats stats) {
         .arg(stats.previewConversionMeanMs, 0, 'f', 3)
         .arg(stats.previewDownloadMeanMs, 0, 'f', 3)
         .arg(stats.previewHostFrameMeanMs, 0, 'f', 3));
+
+    enFaceLabel_->setText(QStringLiteral(
+        "En face:\n"
+        "  state: %1\n"
+        "  projections: %2\n"
+        "  discarded: %3\n"
+        "  projection mean: %4 ms / B-scan (%5 this interval)\n"
+        "  amortized: %6 ms / B-scan")
+        .arg(stats.enFaceEnabled ? QStringLiteral("on") : QStringLiteral("off"))
+        .arg(stats.enFaceProjections)
+        .arg(stats.enFaceDiscarded)
+        .arg(stats.enFaceMeanMs, 0, 'f', 3)
+        .arg(stats.intervalEnFaceBScans)
+        .arg(stats.enFaceAmortizedMeanMs, 0, 'f', 3));
 }
 
 void OctMainWindow::onSessionLog(QString message, bool warning) {

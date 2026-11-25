@@ -9,6 +9,7 @@
 #include "oct/bitflow_geometry.hpp"
 #include "oct/calibration_csv.hpp"
 #include "oct/dispersion.hpp"
+#include "oct/en_face.hpp"
 #include "oct/k_linearization.hpp"
 #include "oct/oct_pipeline.hpp"
 #include "oct/oct_preview.hpp"
@@ -113,6 +114,7 @@ OctSession::OctSession(const OctSessionConfig& config)
     acquisitionDims_{0, 0},
     stopRequested_(false),
     saveRequested_(false),
+    enFaceControl_(0),
     processedFrames_(0),
     droppedFrames_(0),
     runProcessingSumMs_(0.0),
@@ -132,6 +134,11 @@ OctSession::OctSession(const OctSessionConfig& config)
     nominalBScanRateHz_ = oct::nominalBScanRateHz(config_);
     processingDims_ = FrameDimensions{config_.spectralSamples, config_.activeLines};
     acquisitionDims_ = FrameDimensions{config_.spectralSamples, scanCycleSamples_};
+
+    EnFaceControl enFace;
+    enFace.enabled = config_.enFaceEnabled;
+    enFace.excludedDepthSamples = config_.enFaceExcludedDepthSamples;
+    enFaceControl_.store(packEnFaceControl(enFace), std::memory_order_release);
 
     // The accumulator reserved a whole interval in its own constructor.
 }
@@ -210,6 +217,23 @@ void OctSession::run() {
 
     log(OctLogLevel::Info, "preview: " + std::to_string(pipeline.previewWidth()) + " x " +
         std::to_string(pipeline.previewHeight()) + " 8-bit");
+
+    // --- En face ------------------------------------------------------------
+    // A visualization feature: it exists only when a frontend displays
+    // images. Its few buffers are allocated here, before the warm-up, whether
+    // or not it starts enabled, so turning it on mid-run allocates nothing.
+    // A display-free run never allocates, launches, or downloads anything
+    // for it.
+    const bool enFaceAvailable = static_cast<bool>(previewCallback_);
+    EnFaceAssembler enFaceAssembler(enFaceGeometryFor(config_));
+    if (enFaceAvailable) {
+        pipeline.enableEnFaceProjection(config_.yStepsPerVolume, config_.bScansPerYStep);
+        log(OctLogLevel::Info, "en face: " + std::to_string(pipeline.enFaceWidth()) + " x " +
+            std::to_string(pipeline.enFaceHeight()) + " 8-bit (active A-lines x Y steps, " +
+            std::to_string(config_.bScansPerYStep) + " repeat(s) averaged per row)");
+    } else {
+        log(OctLogLevel::Info, "en face unavailable: no preview callback, so no en face projection");
+    }
 
     // Per-run, so a stop and start always begins a fresh phase. Built from
     // the derived B-scan rate, which needs the validated scan geometry.
@@ -317,6 +341,15 @@ void OctSession::run() {
     // the hardware-derived position of each captured volume in the scan.
     std::uint64_t physicalBScans = 0;
 
+    // The newest finished projection, attached to every preview until the
+    // next one completes. Reset whenever it no longer matches what the
+    // operator asked for, so a stale image is never shown.
+    std::shared_ptr<const OctEnFaceFrame> latestEnFace;
+    bool enFacePending = false;
+    std::size_t pendingEnFaceExcluded = 0;
+    EnFaceControl lastEnFaceControl;
+    bool haveEnFaceControl = false;
+
     // Only the diagnostics interval is wall-clock based. Preview selection is
     // not: the scheduler counts B-scans.
     intervalStart_ = std::chrono::steady_clock::now();
@@ -348,6 +381,9 @@ void OctSession::run() {
             stats.nominalBScanRateHz = nominalBScanRateHz_;
             stats.deadlineMs = 1000.0 / nominalBScanRateHz_;
             stats.previewTargetRateHz = config_.previewRateHz;
+            stats.enFaceEnabled = enFaceAvailable && enFaceControl().enabled;
+            stats.enFaceProjections = enFaceAssembler.completedProjections();
+            stats.enFaceDiscarded = enFaceAssembler.discardedProjections();
 
             // Everything else comes from this interval's samples alone.
             diagnostics_.summarize(stats, intervalSeconds);
@@ -423,6 +459,39 @@ void OctSession::run() {
             }
         }
 
+        // --- En face position ----------------------------------------------
+        // Every reconstructed B-scan is considered, not only the previewed
+        // ones, and raw capture does not influence it: it keeps assembling
+        // while capture is off, armed, capturing, or waiting out an interval.
+        EnFaceFrameStep enFaceStep;
+        if (enFaceAvailable) {
+            const EnFaceControl control = enFaceControl();
+            if (!haveEnFaceControl || control.enabled != lastEnFaceControl.enabled ||
+                control.excludedDepthSamples != lastEnFaceControl.excludedDepthSamples) {
+                if (control.enabled) {
+                    log(OctLogLevel::Info, "en face on, excluding the first " +
+                        std::to_string(control.excludedDepthSamples) +
+                        " depth sample(s); the first projection starts at the next volume boundary");
+                } else if (haveEnFaceControl) {
+                    log(OctLogLevel::Info, "en face off");
+                }
+                lastEnFaceControl = control;
+                haveEnFaceControl = true;
+            }
+
+            if (latestEnFace && (!control.enabled ||
+                    latestEnFace->excludedDepthSamples != control.excludedDepthSamples)) {
+                latestEnFace.reset();
+            }
+            if (enFacePending && (!control.enabled || pendingEnFaceExcluded != control.excludedDepthSamples)) {
+                enFacePending = false;
+            }
+
+            // Discards an incomplete projection after a gap; the gap itself
+            // was logged above.
+            enFaceStep = enFaceAssembler.next(physicalBScans - 1u, control);
+        }
+
         // Decided before processing, and asked exactly once per acquired
         // B-scan: this frame either is a preview frame or is not. No clock is
         // read, so CPU jitter cannot move the selection.
@@ -469,7 +538,7 @@ void OctSession::run() {
         }
 
         const auto processingStart = std::chrono::steady_clock::now();
-        pipeline.processToDevice(activeFrame, generatePreview);
+        pipeline.processToDevice(activeFrame, generatePreview, enFaceStep);
         // processToDevice synchronizes the GPU. Reconstruction completion is
         // taken before any optional preview download, so the service latency
         // is frame-ready to reconstructed B-scan whatever the frontend.
@@ -515,6 +584,17 @@ void OctSession::run() {
             diagnostics_.addPreviewConversion(timing.previewConversionMs);
         }
 
+        if (timing.enFaceProjected) {
+            diagnostics_.addEnFace(timing.enFaceMs);
+        }
+
+        // Once per volume: the finished image is already in pinned memory,
+        // copied by processToDevice() under its own synchronization.
+        if (enFaceStep.completesVolume) {
+            enFacePending = true;
+            pendingEnFaceExcluded = enFaceStep.excludedDepthSamples;
+        }
+
         if (generatePreview) {
             previewsGenerated_++;
             diagnostics_.addPreview(previewDownloadMs);
@@ -525,9 +605,18 @@ void OctSession::run() {
                     activeHostSamples + spectrumALine * config_.spectralSamples;
 
                 const auto copyStart = std::chrono::steady_clock::now();
+                // At most once per preview, and only when a newer volume
+                // has completed since the last one went out.
+                if (enFacePending) {
+                    latestEnFace = makeOctEnFaceFrame(pipeline.enFaceHostPixels(), pipeline.enFaceWidth(),
+                        pipeline.enFaceHeight(), enFaceAssembler.completedProjections(),
+                        enFaceAssembler.lastCompletedStartIndex(), pendingEnFaceExcluded,
+                        config_.bScansPerYStep);
+                    enFacePending = false;
+                }
                 const PreviewFramePtr frame = makeOctPreviewFrame(previewDownloadPixels,
                     pipeline.previewWidth(), pipeline.previewHeight(),
-                    spectrumSource, config_.spectralSamples, spectrumALine);
+                    spectrumSource, config_.spectralSamples, spectrumALine, latestEnFace);
                 const auto copyEnd = std::chrono::steady_clock::now();
 
                 diagnostics_.addPreviewHostFrame(
@@ -660,6 +749,13 @@ void OctSession::run() {
         (processedFrames_ == 0) ? 0.0 : runProcessingSumMs_ / static_cast<double>(processedFrames_);
     // A processing capacity implied by the mean latency, not the camera rate.
     const double runRate = (runMeanMs > 0.0) ? (1000.0 / runMeanMs) : 0.0;
+
+    if (enFaceAvailable && (enFaceAssembler.completedProjections() != 0 ||
+            enFaceAssembler.discardedProjections() != 0)) {
+        log(OctLogLevel::Info, "en face: " + std::to_string(enFaceAssembler.completedProjections()) +
+            " projection(s) completed, " + std::to_string(enFaceAssembler.discardedProjections()) +
+            " incomplete projection(s) discarded");
+    }
 
     log(OctLogLevel::Info, "stopped after " + std::to_string(processedFrames_) + " frames (" +
         std::to_string(droppedFrames_) + " missed), processing mean " +

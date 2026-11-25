@@ -57,6 +57,10 @@ public:
     // Binary messages can be disposed.
     void publishBinary(std::vector<std::uint8_t> message);
 
+    // Sends one en face image. Never dropped: a newer image replaces one that
+    // is still queued, so at most one waits.
+    void publishEnFace(std::vector<std::uint8_t> message);
+
     // One text message from the browser, exactly as it is.
     void setCommandCallback(std::function<void(const std::string&)> callback);
 

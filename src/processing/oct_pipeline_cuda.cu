@@ -49,12 +49,15 @@ CudaOctPipeline::CudaOctPipeline(FrameDimensions dims, const InterpolationMap& i
     afterFftEvent_(kContext),
     afterImageEvent_(kContext),
     afterPreviewEvent_(kContext),
+    afterEnFaceEvent_(kContext),
     fft_(dims),
     imageFormer_(dims, magnitudeEpsilon),
     realBufferA_(dims),
     complexBuffer_(dims),
     imageBuffer_(dims),
-    previewConverter_(dims) {
+    previewConverter_(dims),
+    magnitudeEpsilon_(magnitudeEpsilon),
+    enFaceProjector_() {
     // The image buffer validated that spectralSamples is even and computed
     // the depth geometry, so reuse its values.
     this->depthBins_ = imageBuffer_.depthBins();
@@ -63,7 +66,17 @@ CudaOctPipeline::CudaOctPipeline(FrameDimensions dims, const InterpolationMap& i
 
 CudaOctPipeline::~CudaOctPipeline() = default;
 
-void CudaOctPipeline::processToDevice(const CudaRawFrameView& frame, bool generatePreview) {
+void CudaOctPipeline::enableEnFaceProjection(std::size_t yStepsPerVolume, std::size_t bScansPerYStep) {
+    if (enFaceProjector_) {
+        throw ProcessingError("en face projection is already enabled for this pipeline");
+    }
+
+    enFaceProjector_.reset(new CudaEnFaceProjector(this->dims_, yStepsPerVolume, bScansPerYStep,
+        this->magnitudeEpsilon_));
+}
+
+void CudaOctPipeline::processToDevice(const CudaRawFrameView& frame, bool generatePreview,
+    const EnFaceFrameStep& enFace) {
     const FrameDimensions frameDims = frame.dimensions();
     if (frameDims.spectralSamples != this->dims_.spectralSamples || frameDims.aLines != this->dims_.aLines) {
         throw ProcessingError(
@@ -72,6 +85,13 @@ void CudaOctPipeline::processToDevice(const CudaRawFrameView& frame, bool genera
             std::to_string(frameDims.aLines) + ", pipeline=" +
             std::to_string(this->dims_.spectralSamples) + "x" +
             std::to_string(this->dims_.aLines));
+    }
+
+    if (enFace.project) {
+        if (!enFaceProjector_) {
+            throw ProcessingError("an en face step was requested but en face projection is not enabled");
+        }
+        enFaceProjector_->validateStep(enFace);
     }
 
     try {
@@ -92,6 +112,14 @@ void CudaOctPipeline::processToDevice(const CudaRawFrameView& frame, bool genera
         if (generatePreview) {
             previewConverter_.convert(imageBuffer_);
             recordEvent(afterPreviewEvent_, "record after preview conversion");
+        }
+
+        if (enFace.project) {
+            enFaceProjector_->accumulate(complexBuffer_, enFace);
+            if (enFace.completesVolume) {
+                enFaceProjector_->finalizeAndDownload();
+            }
+            recordEvent(afterEnFaceEvent_, "record after en face projection");
         }
     } catch (...) {
         (void)cudaDeviceSynchronize();
@@ -114,6 +142,13 @@ void CudaOctPipeline::processToDevice(const CudaRawFrameView& frame, bool genera
         timing.previewGenerated = true;
         timing.previewConversionMs =
             elapsedMs(afterImageEvent_, afterPreviewEvent_, "preview conversion");
+    }
+
+    if (enFace.project) {
+        timing.enFaceProjected = true;
+        timing.enFaceCompletedVolume = enFace.completesVolume;
+        const cuda_helpers::CudaEvent& enFaceStart = generatePreview ? afterPreviewEvent_ : afterImageEvent_;
+        timing.enFaceMs = elapsedMs(enFaceStart, afterEnFaceEvent_, "en face projection");
     }
 
     lastTiming_ = timing;
@@ -143,6 +178,24 @@ void CudaOctPipeline::warmUp() {
 
     std::printf("warm-up preview conversion in %.2f ms\n",
         std::chrono::duration<double, std::milli>(previewEnd - previewStart).count());
+
+    if (enFaceProjector_) {
+        // Loads both en face kernels before the live loop. The accumulator
+        // contents left behind are never shown: assembly starts at a volume
+        // boundary, where every row is overwritten by its first repeat.
+        EnFaceFrameStep step;
+        step.project = true;
+        step.firstRepeat = true;
+        step.completesVolume = true;
+        step.excludedDepthSamples = 0;
+
+        const auto enFaceStart = std::chrono::steady_clock::now();
+        processToDevice(warmUpFrame, false, step);
+        const auto enFaceEnd = std::chrono::steady_clock::now();
+
+        std::printf("warm-up en face projection in %.2f ms\n",
+            std::chrono::duration<double, std::milli>(enFaceEnd - enFaceStart).count());
+    }
 }
 
 bool CudaOctPipeline::setDispersion(const DispersionCoefficients& dispersion) {

@@ -58,7 +58,9 @@ enum ControlId : int {
     kStatsEdit,
     kMessageEdit,
     kImageView,
-    kSpectrumPlot
+    kSpectrumPlot,
+    kEnFaceToggle,
+    kExcludedDepthEdit
 };
 
 // Layout at 96 DPI. The Qt window opens at 1280 x 800 with a left panel at
@@ -83,6 +85,8 @@ constexpr int kTooltipWidth = 400;
 constexpr int kConfigRows = 15;
 // Volumes, output location, interval, and the three calculated values.
 constexpr int kCaptureRows = 6;
+// The En Face toggle and the excluded depth.
+constexpr int kDisplayRows = 2;
 
 // Tooltips. Static storage: the tooltip control keeps the pointers.
 //
@@ -118,6 +122,16 @@ const wchar_t kVolumeIntervalTooltip[] =
 const wchar_t kTotalDurationTooltip[] =
     L"Estimated total acquisition duration: from the start of the first saved volume to the end of the last. Excludes the wait for the "
     L"first volume boundary and file writing.";
+const wchar_t kEnFaceTooltip[] =
+    L"Splits the live image: the upper half of the B-scan view stays as it is (the lower half is "
+    L"cropped, not compressed) and the en face projection of the latest complete volume replaces "
+    L"the lower half. Each en face pixel is the mean linear intensity of one active A-line; each "
+    L"row is one Y step, with repeated B-scans averaged. Can be switched during a run; the first "
+    L"projection starts at the next volume boundary. Independent of raw capture.";
+const wchar_t kExcludedDepthTooltip[] =
+    L"Initial depth samples left out of the en face average only; the B-scan and saved data keep "
+    L"them. Must be smaller than the reconstructed depth (spectral samples / 2). Enter or leaving "
+    L"the field applies a change during a run.";
 const wchar_t kSaveTooltip[] =
     L"Records the configured volumes, starting at the next complete volume, then stops Free Run "
     L"and writes the dataset.";
@@ -373,6 +387,16 @@ void OctWin32MainWindow::createControls() {
     actualIntervalValue_ = createLabel(L"\u2014");
     totalDurationValue_ = createLabel(L"\u2014");
 
+    // --- Display ----------------------------------------------------------
+    displayLabels_[0] = createLabel(L"View:");
+    // A push-like check box: a toggle button that stays down while on.
+    enFaceToggle_ = CreateWindowExW(0, L"BUTTON", L"En Face",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_CLIPSIBLINGS | BS_AUTOCHECKBOX | BS_PUSHLIKE,
+        0, 0, 0, 0, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEnFaceToggle)), instance_, nullptr);
+    SendMessageW(enFaceToggle_, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
+    displayLabels_[1] = createLabel(L"Excluded Depth Samples:");
+    excludedDepthEdit_ = createEdit(kExcludedDepthEdit, L"30");
+
     // --- Session buttons --------------------------------------------------
     startButton_ = createButton(kStartButton, L"Start");
     saveButton_ = createButton(kSaveButton, L"Save");
@@ -410,7 +434,9 @@ void OctWin32MainWindow::createControls() {
         nullptr, instance_, nullptr);
     statusGroup_ = CreateWindowExW(0, L"BUTTON", L"Status", groupStyle, 0, 0, 0, 0, hwnd_,
         nullptr, instance_, nullptr);
-    for (HWND group : {configGroup_, captureGroup_, statusGroup_}) {
+    displayGroup_ = CreateWindowExW(0, L"BUTTON", L"Display", groupStyle, 0, 0, 0, 0, hwnd_,
+        nullptr, instance_, nullptr);
+    for (HWND group : {configGroup_, captureGroup_, statusGroup_, displayGroup_}) {
         SendMessageW(group, WM_SETFONT, reinterpret_cast<WPARAM>(font_), FALSE);
         SetWindowPos(group, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
@@ -434,6 +460,8 @@ void OctWin32MainWindow::createControls() {
             GetWindowLongPtrW(captureLabels_[5], GWL_STYLE) | static_cast<LONG_PTR>(SS_NOTIFY));
         addTooltip(captureLabels_[5], kTotalDurationTooltip);
         addTooltip(saveButton_, kSaveTooltip);
+        addTooltip(enFaceToggle_, kEnFaceTooltip);
+        addTooltip(excludedDepthEdit_, kExcludedDepthTooltip);
     }
 
     refreshStatsText();
@@ -458,14 +486,15 @@ void OctWin32MainWindow::minimumWindowSize(int& width, int& height) const {
 
     const int configHeight = groupTop + kConfigRows * rowHeight_ + (kConfigRows - 1) * gap + groupBottom;
     const int captureHeight = groupTop + kCaptureRows * rowHeight_ + (kCaptureRows - 1) * gap + groupBottom;
+    const int displayHeight = groupTop + kDisplayRows * rowHeight_ + (kDisplayRows - 1) * gap + groupBottom;
     const int buttonHeight = rowHeight_ + scaled(4);
     const int lineHeight = rowHeight_ - scaled(8);
     const int messageHeight = kMessageLines * lineHeight + scaled(8);
     const int statusHeight = groupTop + rowHeight_ + gap + scaled(kMinimumStatsHeight) + gap +
         messageHeight + groupBottom;
 
-    const int leftHeight = margin + configHeight + spacing + captureHeight + spacing + buttonHeight +
-        spacing + statusHeight + margin;
+    const int leftHeight = margin + configHeight + spacing + captureHeight + spacing + displayHeight +
+        spacing + buttonHeight + spacing + statusHeight + margin;
     const int clientHeight = std::max(leftHeight, margin + scaled(kMinimumImageHeight) + margin);
 
     RECT frame{0, 0, clientWidth, clientHeight};
@@ -558,6 +587,19 @@ void OctWin32MainWindow::layout() {
         }
     }
     y += captureHeight + spacing;
+
+    // --- Display ----------------------------------------------------------
+    const int displayHeight = groupTop + kDisplayRows * row + (kDisplayRows - 1) * gap + inset;
+    place(displayGroup_, margin, y, leftWidth, displayHeight);
+    {
+        const int firstRow = y + groupTop;
+        const int secondRow = firstRow + row + gap;
+        place(displayLabels_[0], innerLeft, firstRow, labelWidth, row);
+        place(enFaceToggle_, fieldLeft, firstRow, browseWidth, row);
+        place(displayLabels_[1], innerLeft, secondRow, labelWidth, row);
+        place(excludedDepthEdit_, fieldLeft, secondRow, fieldWidth, row);
+    }
+    y += displayHeight + spacing;
 
     // --- Start / Save / Stop ----------------------------------------------
     const int buttonHeight = row + scaled(4);
@@ -687,7 +729,8 @@ void OctWin32MainWindow::showMessage(const std::wstring& value, bool warning) {
 void OctWin32MainWindow::refreshStatsText() {
     // Keep the reader's scroll position across the periodic refresh.
     const LRESULT firstLine = SendMessageW(statsEdit_, EM_GETFIRSTVISIBLELINE, 0, 0);
-    setText(statsEdit_, oct_win32::toWindowsNewlines(processingText_ + L"\n\n" + previewText_));
+    setText(statsEdit_, oct_win32::toWindowsNewlines(processingText_ + L"\n\n" + previewText_ + L"\n\n" +
+        enFaceText_));
     if (firstLine > 0) {
         SendMessageW(statsEdit_, EM_LINESCROLL, 0, firstLine);
     }
@@ -771,6 +814,17 @@ void OctWin32MainWindow::onStart() {
         return;
     }
 
+    // The en face view the run starts with; the toggle and the depth stay
+    // live during the run.
+    std::size_t excludedDepth = 0;
+    if (!oct_win32::parseExcludedDepthSamples(text(excludedDepthEdit_), config.spectralSamples / 2,
+            excludedDepth, error)) {
+        showMessage(error, true);
+        return;
+    }
+    config.enFaceEnabled = enFaceOn_;
+    config.enFaceExcludedDepthSamples = excludedDepth;
+
     try {
         session_.reset(new oct::OctSession(config));
     } catch (const std::exception& e) {
@@ -785,6 +839,10 @@ void OctWin32MainWindow::onStart() {
 
     previewsDisplayed_ = 0;
     mailbox_.resetPreview(true);
+    // No projection from an earlier run, or an earlier geometry, is shown.
+    imageView_.clearEnFace();
+    sessionExcludedDepth_ = excludedDepth;
+    enFaceText_ = L"En face: no data yet";
     // Completion is always the last event of a run and has been collected,
     // so nothing is pending; discarding is only defensive.
     (void)mailbox_.takeEvents();
@@ -890,6 +948,66 @@ void OctWin32MainWindow::onYStepsChanged() {
     applyYStepRule(true);
 }
 
+void OctWin32MainWindow::onEnFaceToggled() {
+    const bool on = SendMessageW(enFaceToggle_, BM_GETCHECK, 0, 0) == BST_CHECKED;
+
+    if (running_ && session_) {
+        std::size_t excludedDepth = 0;
+        std::wstring error;
+        if (!oct_win32::parseExcludedDepthSamples(text(excludedDepthEdit_), session_->depthBins(),
+                excludedDepth, error)) {
+            // Nothing is changed: the toggle goes back to the running state.
+            SendMessageW(enFaceToggle_, BM_SETCHECK, static_cast<WPARAM>(enFaceOn_ ? BST_CHECKED : BST_UNCHECKED), 0);
+            showMessage(error, true);
+            return;
+        }
+        try {
+            // Only stores the request; the worker thread owns every CUDA call.
+            session_->requestEnFace(on, excludedDepth);
+        } catch (const std::exception& e) {
+            SendMessageW(enFaceToggle_, BM_SETCHECK, static_cast<WPARAM>(enFaceOn_ ? BST_CHECKED : BST_UNCHECKED), 0);
+            showMessage(widen(e.what()), true);
+            return;
+        }
+        sessionExcludedDepth_ = excludedDepth;
+    }
+
+    enFaceOn_ = on;
+    if (on) {
+        // A projection is shown only once one completes with this setting.
+        imageView_.clearEnFace();
+    }
+    // Immediate, with the B-scan already held: off restores the full view.
+    imageView_.setEnFaceMode(on);
+}
+
+void OctWin32MainWindow::onExcludedDepthEdited() {
+    if (!running_ || !session_) {
+        // Checked at Start.
+        return;
+    }
+
+    std::size_t excludedDepth = 0;
+    std::wstring error;
+    if (!oct_win32::parseExcludedDepthSamples(text(excludedDepthEdit_), session_->depthBins(),
+            excludedDepth, error)) {
+        showMessage(error, true);
+        return;
+    }
+    if (excludedDepth == sessionExcludedDepth_) {
+        return;
+    }
+
+    try {
+        session_->requestEnFace(enFaceOn_, excludedDepth);
+    } catch (const std::exception& e) {
+        showMessage(widen(e.what()), true);
+        return;
+    }
+    sessionExcludedDepth_ = excludedDepth;
+    imageView_.clearEnFace();
+}
+
 void OctWin32MainWindow::updateCaptureEstimate() {
     if (totalDurationValue_ == nullptr) {
         return;
@@ -913,6 +1031,13 @@ void OctWin32MainWindow::onPreviewReady() {
 
     previewsDisplayed_++;
     imageView_.setFrame(*frame);
+    // The preview carries the latest projection made with the current
+    // settings, or none; the view copies an image only when it is new.
+    if (frame->enFace) {
+        imageView_.setEnFace(*frame->enFace);
+    } else {
+        imageView_.clearEnFace();
+    }
     spectrumPlot_.setSpectrum(frame->rawSpectrum, frame->spectrumALine);
 }
 
@@ -937,6 +1062,7 @@ void OctWin32MainWindow::onSessionEvents() {
 void OctWin32MainWindow::onStatsReady(const oct::OctSessionStats& stats) {
     processingText_ = oct_win32::processingText(stats);
     previewText_ = oct_win32::previewText(stats, previewsDisplayed_, mailbox_.previewsReplaced());
+    enFaceText_ = oct_win32::enFaceText(stats);
     refreshStatsText();
 }
 
@@ -1035,9 +1161,12 @@ LRESULT OctWin32MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lP
         switch (controlId) {
         case IDOK:
             // Enter, via IsDialogMessageW. In C2 or C3 it commits the pair,
-            // like QLineEdit::editingFinished; elsewhere it does nothing.
+            // like QLineEdit::editingFinished; in the excluded depth it
+            // commits that; elsewhere it does nothing.
             if (GetFocus() == c2Edit_ || GetFocus() == c3Edit_) {
                 onDispersionEdited();
+            } else if (GetFocus() == excludedDepthEdit_) {
+                onExcludedDepthEdited();
             }
             return 0;
         case IDCANCEL:
@@ -1078,6 +1207,16 @@ LRESULT OctWin32MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lP
         case kYStepsEdit:
             if (notification == EN_CHANGE) {
                 onYStepsChanged();
+            }
+            return 0;
+        case kEnFaceToggle:
+            if (notification == BN_CLICKED) {
+                onEnFaceToggled();
+            }
+            return 0;
+        case kExcludedDepthEdit:
+            if (notification == EN_KILLFOCUS) {
+                onExcludedDepthEdited();
             }
             return 0;
         default:

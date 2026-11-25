@@ -218,6 +218,24 @@ CaptureEstimateText captureEstimateText(const ConfigFieldText& fields) {
     return text;
 }
 
+bool parseExcludedDepthSamples(const std::wstring& text, std::size_t depthBins, std::size_t& value,
+    std::wstring& error) {
+    std::uint64_t parsed = 0;
+    if (!parseWholeNumber(text, parsed)) {
+        error = L"Excluded Depth Samples must be a whole number.";
+        return false;
+    }
+
+    if (depthBins == 0 || parsed >= static_cast<std::uint64_t>(depthBins)) {
+        error = format(L"Excluded Depth Samples must be smaller than the reconstructed depth (%llu samples).",
+            asUnsigned(static_cast<std::uint64_t>(depthBins)));
+        return false;
+    }
+
+    value = static_cast<std::size_t>(parsed);
+    return true;
+}
+
 bool parseDispersion(const std::wstring& c2Text, const std::wstring& c3Text, float& c2, float& c3) {
     double parsedC2 = 0.0;
     double parsedC3 = 0.0;
@@ -320,6 +338,22 @@ std::wstring previewText(const oct::OctSessionStats& stats, std::uint64_t previe
         stats.previewHostFrameMeanMs);
 }
 
+std::wstring enFaceText(const oct::OctSessionStats& stats) {
+    return format(
+        L"En face:\n"
+        L"  state: %ls\n"
+        L"  projections: %llu\n"
+        L"  discarded: %llu\n"
+        L"  projection mean: %.3f ms / B-scan (%llu this interval)\n"
+        L"  amortized: %.3f ms / B-scan",
+        stats.enFaceEnabled ? L"on" : L"off",
+        asUnsigned(stats.enFaceProjections),
+        asUnsigned(stats.enFaceDiscarded),
+        stats.enFaceMeanMs,
+        asUnsigned(stats.intervalEnFaceBScans),
+        stats.enFaceAmortizedMeanMs);
+}
+
 std::wstring toWindowsNewlines(const std::wstring& text) {
     std::wstring converted;
     converted.reserve(text.size() + text.size() / 16);
@@ -362,6 +396,48 @@ Rect fitPreservingAspect(int sourceWidth, int sourceHeight, int destinationWidth
     fitted.left = (destinationWidth - fitted.width) / 2;
     fitted.top = (destinationHeight - fitted.height) / 2;
     return fitted;
+}
+
+EnFaceSplitLayout enFaceSplitLayout(int bScanWidth, int bScanHeight, int enFaceWidth, int enFaceHeight,
+    int viewWidth, int viewHeight) {
+    EnFaceSplitLayout layout;
+    if (viewWidth <= 0 || viewHeight <= 0) {
+        return layout;
+    }
+
+    // The en face-off placement, unchanged.
+    layout.bScanImage = fitPreservingAspect(bScanWidth, bScanHeight, viewWidth, viewHeight);
+
+    const int upperHeight = viewHeight / 2;
+    layout.bScanSection.left = 0;
+    layout.bScanSection.top = 0;
+    layout.bScanSection.width = viewWidth;
+    layout.bScanSection.height = upperHeight;
+
+    layout.enFaceSection.left = 0;
+    layout.enFaceSection.top = upperHeight;
+    layout.enFaceSection.width = viewWidth;
+    layout.enFaceSection.height = viewHeight - upperHeight;
+
+    layout.enFaceImage = fitPreservingAspect(enFaceWidth, enFaceHeight,
+        layout.enFaceSection.width, layout.enFaceSection.height);
+    if (layout.enFaceImage.width > 0 && layout.enFaceImage.height > 0) {
+        layout.enFaceImage.top += layout.enFaceSection.top;
+    }
+
+    return layout;
+}
+
+std::wstring bScanSectionLabel() {
+    return L"B-scan (upper half)";
+}
+
+std::wstring enFaceSectionLabel() {
+    return L"En face";
+}
+
+std::wstring enFaceWaitingText() {
+    return L"En face: waiting for a complete volume";
 }
 
 double rawSpectrumPlotY(std::uint16_t sample, double plotTop, double plotBottom) {

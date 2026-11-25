@@ -187,6 +187,7 @@ add_library(oct_core STATIC
   src/acquisition/bitflow_geometry.cpp
   src/app/oct_diagnostics.cpp
   src/app/oct_session_config.cpp
+  src/app/en_face.cpp
   src/app/preview_scheduler.cpp
   src/app/raw_capture.cpp
   src/hardware/scan_waveform.cpp
@@ -212,6 +213,7 @@ add_library(oct_core STATIC
   src/processing/image_formation_cuda.cu
   src/processing/oct_pipeline_cuda.cu
   src/processing/oct_preview_cuda.cu
+  src/processing/en_face_projection_cuda.cu
 )
 target_include_directories(oct_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 # CUDA::cudart and CUDA::cufft are PUBLIC so their include directories
@@ -722,6 +724,27 @@ add_executable(oct_preview_test tests/test_oct_preview.cpp)
 target_link_libraries(oct_preview_test PRIVATE oct_core oct_warnings)
 add_test(NAME oct_preview COMMAND oct_preview_test)
 
+# Live en face projection. tests/ is git-ignored, so each test is registered
+# only when its source is present: a clone without them still configures.
+#   en_face             position tracking, alignment, drops, toggling, and the
+#                       projection arithmetic against a CPU reference. No CUDA
+#                       device needed at run time.
+#   en_face_projection  the CUDA stage and the pipeline integration against
+#                       the same reference. Needs a CUDA device.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_en_face.cpp")
+  add_executable(oct_en_face_test tests/test_en_face.cpp)
+  target_link_libraries(oct_en_face_test PRIVATE oct_core oct_warnings)
+  target_include_directories(oct_en_face_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
+  add_test(NAME en_face COMMAND oct_en_face_test)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_en_face_projection.cpp")
+  add_executable(oct_en_face_projection_test tests/test_en_face_projection.cpp)
+  target_link_libraries(oct_en_face_projection_test PRIVATE oct_core oct_warnings)
+  target_include_directories(oct_en_face_projection_test PRIVATE ${OCT_TEST_INCLUDE_DIR})
+  add_test(NAME en_face_projection COMMAND oct_en_face_projection_test)
+endif()
+
 # Needs no Boost, CUDA, Qt, or hardware.
 # add_executable(oct_web_routes_test tests/test_oct_web_routes.cpp)
 # target_link_libraries(oct_web_routes_test PRIVATE oct_web_routes oct_warnings)
@@ -741,4 +764,3 @@ add_test(NAME oct_preview COMMAND oct_preview_test)
 # add_executable(oct_diagnostics_test tests/test_oct_diagnostics.cpp)
 # target_link_libraries(oct_diagnostics_test PRIVATE oct_core oct_warnings)
 # add_test(NAME oct_diagnostics COMMAND oct_diagnostics_test)
-

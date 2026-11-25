@@ -591,6 +591,14 @@ float requiredFloat(const JsonValue& config, const char* key) {
     return static_cast<float>(value);
 }
 
+bool requiredBoolean(const JsonValue& config, const char* key) {
+    const JsonValue& value = requiredMember(config, key);
+    if (!value.isBoolean()) {
+        throw ProcessingError(quoted(key) + " must be true or false");
+    }
+    return value.boolean();
+}
+
 std::string requiredString(const JsonValue& config, const char* key) {
     const JsonValue& value = requiredMember(config, key);
     if (!value.isString()) {
@@ -627,6 +635,9 @@ OctSessionConfig webSessionConfigFromJson(const JsonValue& config) {
     // the camera was configured to externally; it does not program anything.
     parsed.aLineRateHz = requiredPositiveNumber(config, "aLineRateKHz") * kWebALineRateHzPerKHz;
     parsed.previewRateHz = requiredPositiveNumber(config, "previewRateHz");
+
+    parsed.enFaceEnabled = requiredBoolean(config, "enFaceEnabled");
+    parsed.enFaceExcludedDepthSamples = requiredCount(config, "enFaceExcludedDepthSamples");
 
     parsed.c2 = requiredFloat(config, "c2");
     parsed.c3 = requiredFloat(config, "c3");
@@ -682,6 +693,24 @@ WebCommand parseWebCommand(const std::string& message) {
         } catch (const ProcessingError& e) {
             parsed.configError = e.what();
         }
+        return parsed;
+    }
+
+    if (name == "enFace") {
+        parsed.type = WebCommandType::EnFace;
+        const JsonValue* const enabled = root.find("enabled");
+        if (enabled == nullptr || !enabled->isBoolean()) {
+            throw ProcessingError("an enFace command needs \"enabled\": true or false");
+        }
+        const JsonValue* const excluded = root.find("excludedDepthSamples");
+        if (excluded == nullptr || !excluded->isNumber() || !std::isfinite(excluded->number()) ||
+            excluded->number() < 0.0 || std::floor(excluded->number()) != excluded->number() ||
+            excluded->number() > 1e15) {
+            throw ProcessingError("an enFace command needs \"excludedDepthSamples\": a whole number of "
+                                  "depth samples, zero or more");
+        }
+        parsed.enFaceEnabled = enabled->boolean();
+        parsed.enFaceExcludedDepthSamples = static_cast<std::size_t>(excluded->number());
         return parsed;
     }
 
@@ -754,6 +783,15 @@ std::string webCommandRejection(WebCommandType type, OctWebAppState state) {
     case WebCommandType::Estimate:
         // Pure arithmetic; touches no session or hardware.
         return std::string();
+
+    case WebCommandType::EnFace:
+        // A live display setting of the running session. Before a run the
+        // browser sends it with Start instead.
+        if (state != OctWebAppState::Starting && state != OctWebAppState::Running) {
+            return "en face can only be changed live while a session is running; "
+                   "it is applied with Start otherwise";
+        }
+        return std::string();
     }
 
     return "unknown command";
@@ -818,6 +856,8 @@ std::string webConfigMessage(const OctSessionConfig& config, OctWebAppState stat
     json += countMember("yStepsPerVolume", config.yStepsPerVolume) + ",";
     json += countMember("bScansPerYStep", config.bScansPerYStep) + ",";
     json += numberMember("previewRateHz", config.previewRateHz, 3) + ",";
+    json += boolMember("enFaceEnabled", config.enFaceEnabled) + ",";
+    json += countMember("enFaceExcludedDepthSamples", config.enFaceExcludedDepthSamples) + ",";
     json += countMember("volumesToSave", config.volumesToSave) + ",";
     json += numberMember("volumeIntervalSeconds", config.volumeIntervalSeconds) + ",";
     json += stringMember("outputDirectory", config.outputDirectory);
@@ -903,10 +943,66 @@ std::string webStatsMessage(const OctSessionStats& stats, OctWebAppState state) 
     json += numberMember("d2hMeanMs", stats.previewDownloadMeanMs) + ",";
     json += numberMember("d2hMaxMs", stats.previewDownloadMaxMs) + ",";
     json += numberMember("hostMeanMs", stats.previewHostFrameMeanMs) + ",";
-    json += numberMember("hostMaxMs", stats.previewHostFrameMaxMs);
+    json += numberMember("hostMaxMs", stats.previewHostFrameMaxMs) + ",";
+
+    // En face.
+    json += boolMember("enFaceEnabled", stats.enFaceEnabled) + ",";
+    json += countMember("enFaceProjections", stats.enFaceProjections) + ",";
+    json += countMember("enFaceDiscarded", stats.enFaceDiscarded) + ",";
+    json += countMember("intervalEnFaceBScans", stats.intervalEnFaceBScans) + ",";
+    json += numberMember("enFaceMeanMs", stats.enFaceMeanMs) + ",";
+    json += numberMember("enFaceAmortizedMeanMs", stats.enFaceAmortizedMeanMs);
 
     json += "}";
     return json;
+}
+
+namespace {
+
+void putLittleEndian32(std::uint8_t* destination, std::uint32_t value) {
+    for (int i = 0; i < 4; i++) {
+        destination[i] = static_cast<std::uint8_t>((value >> (8 * i)) & 0xFFu);
+    }
+}
+
+void putLittleEndian64(std::uint8_t* destination, std::uint64_t value) {
+    for (int i = 0; i < 8; i++) {
+        destination[i] = static_cast<std::uint8_t>((value >> (8 * i)) & 0xFFu);
+    }
+}
+
+} // namespace
+
+std::vector<std::uint8_t> webEnFacePacket(const OctEnFaceFrame& frame) {
+    const std::size_t maximum32 = static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
+    if (frame.width == 0 || frame.height == 0 || frame.bytesPerLine < frame.width) {
+        return {};
+    }
+
+    if (frame.width > maximum32 || frame.height > maximum32 || frame.bytesPerLine > maximum32 ||
+        frame.excludedDepthSamples > maximum32) {
+        return {};
+    }
+
+    if (frame.height > maximum32 / frame.bytesPerLine) {
+        return {};
+    }
+
+    const std::size_t pixelBytes = frame.bytesPerLine * frame.height;
+    if (frame.pixels.size() < pixelBytes) {
+        return {};
+    }
+
+    std::vector<std::uint8_t> packet(kWebEnFaceHeaderBytes + pixelBytes);
+    putLittleEndian32(&packet[0], 0u);
+    putLittleEndian32(&packet[4], kWebEnFacePacketKind);
+    putLittleEndian32(&packet[8], static_cast<std::uint32_t>(frame.width));
+    putLittleEndian32(&packet[12], static_cast<std::uint32_t>(frame.height));
+    putLittleEndian32(&packet[16], static_cast<std::uint32_t>(frame.bytesPerLine));
+    putLittleEndian64(&packet[20], frame.sequence);
+    putLittleEndian32(&packet[28], static_cast<std::uint32_t>(frame.excludedDepthSamples));
+    std::memcpy(&packet[kWebEnFaceHeaderBytes], frame.pixels.data(), pixelBytes);
+    return packet;
 }
 
 std::string webErrorMessage(const std::string& text) {

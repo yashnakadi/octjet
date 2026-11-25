@@ -20,6 +20,17 @@
     const context = canvas.getContext("2d");
     let imageData = null;
 
+    // En face: a live display setting. Off leaves the B-scan view exactly as
+    // it was; on, the en face panel covers the lower half of the B-scan.
+    const canvasFrame = document.getElementById("canvasFrame");
+    const enFacePanel = document.getElementById("enFacePanel");
+    const enFaceCanvas = document.getElementById("enFace");
+    const enFaceContext = enFaceCanvas.getContext("2d");
+    const enFaceToggle = document.getElementById("enFaceToggle");
+    const excludedDepthInput = document.getElementById("cfg-enFaceExcludedDepthSamples");
+    let enFaceImageData = null;
+    let enFaceOn = false;
+
     const startButton = document.getElementById("start");
     const stopButton = document.getElementById("stop");
     const saveButton = document.getElementById("save");
@@ -151,6 +162,12 @@
             configEditable = message.editable;
         }
 
+        // The server's value is the running session's live setting (or the
+        // one the next run starts with), so the toggle follows it.
+        if (config && typeof config.enFaceEnabled === "boolean" && config.enFaceEnabled !== enFaceOn) {
+            setEnFace(config.enFaceEnabled, false);
+        }
+
         applyFormEnabled();
         applyYStepRule();
         // Whether Save can do anything depends on the volumesToSave this
@@ -162,8 +179,10 @@
         const connected = socket !== null && socket.readyState === WebSocket.OPEN;
         const enabled = connected && configEditable;
         configInputs.forEach(function (input) {
-            input.disabled = !enabled;
+            // Live display settings stay usable during a run.
+            input.disabled = input.dataset.live === "true" ? !connected : !enabled;
         });
+        enFaceToggle.disabled = !connected;
 
         if (enabled) {
             applyYStepRule();
@@ -227,6 +246,12 @@
             config[name] = value;
         }
 
+        config.enFaceEnabled = enFaceOn;
+        const depthError = excludedDepthError(config.enFaceExcludedDepthSamples, config.spectralSamples);
+        if (depthError !== "") {
+            return { error: depthError };
+        }
+
         if (!(config.aLineRateKHz > 0)) {
             return { error: "A-line rate must be greater than zero." };
         }
@@ -282,6 +307,104 @@
         }, estimateDebounceMs);
     }
 
+    // A convenience check; the engine validates again.
+    function excludedDepthError(excluded, spectralSamples) {
+        const depth = Math.floor(spectralSamples / 2);
+        if (Number.isFinite(depth) && depth > 0 && !(excluded < depth)) {
+            return "Excluded Depth Samples must be smaller than the reconstructed depth (" +
+                depth + " samples).";
+        }
+        return "";
+    }
+
+    // --- En face ------------------------------------------------------------
+
+    // Shows the "waiting" note until the next image arrives. Used whenever
+    // the displayed image would no longer match the settings or the run.
+    function clearEnFace() {
+        enFacePanel.classList.remove("has-image");
+    }
+
+    function setEnFace(on, notify) {
+        enFaceOn = on;
+        enFaceToggle.setAttribute("aria-pressed", on ? "true" : "false");
+        canvasFrame.classList.toggle("en-face-on", on);
+        clearEnFace();
+        if (notify) {
+            sendEnFace();
+        }
+    }
+
+    // Live while a session exists; otherwise the setting is sent with Start.
+    function sendEnFace() {
+        if (appState !== "starting" && appState !== "running") {
+            return;
+        }
+
+        const raw = excludedDepthInput.value.trim();
+        const excluded = Number(raw);
+        if (raw === "" || !Number.isInteger(excluded) || excluded < 0) {
+            showMessage("Excluded Depth Samples must be a whole number, zero or more.", "error");
+            return;
+        }
+        const spectralSamples = Number(document.getElementById("cfg-spectralSamples").value);
+        const depthError = excludedDepthError(excluded, spectralSamples);
+        if (depthError !== "") {
+            showMessage(depthError, "error");
+            return;
+        }
+
+        send({ command: "enFace", enabled: enFaceOn, excludedDepthSamples: excluded });
+    }
+
+    const enFaceHeaderBytes = 32;
+
+    function renderEnFace(buffer) {
+        if (!enFaceOn || buffer.byteLength < enFaceHeaderBytes) {
+            return;
+        }
+
+        const header = new DataView(buffer, 0, enFaceHeaderBytes);
+        const width = header.getUint32(8, true);
+        const height = header.getUint32(12, true);
+        const bytesPerLine = header.getUint32(16, true);
+        const excluded = header.getUint32(28, true);
+
+        if (width === 0 || height === 0 || bytesPerLine < width) {
+            return;
+        }
+        if (buffer.byteLength < enFaceHeaderBytes + bytesPerLine * height) {
+            return;
+        }
+        // An image made with an older depth setting is never shown.
+        if (excluded !== Number(excludedDepthInput.value.trim())) {
+            return;
+        }
+
+        const pixels = new Uint8Array(buffer, enFaceHeaderBytes, bytesPerLine * height);
+        if (enFaceCanvas.width !== width || enFaceCanvas.height !== height || enFaceImageData === null) {
+            enFaceCanvas.width = width;
+            enFaceCanvas.height = height;
+            enFaceImageData = enFaceContext.createImageData(width, height);
+        }
+
+        const rgba = enFaceImageData.data;
+        let destination = 0;
+        for (let y = 0; y < height; y++) {
+            let source = y * bytesPerLine;
+            for (let x = 0; x < width; x++) {
+                const value = pixels[source++];
+                rgba[destination++] = value;
+                rgba[destination++] = value;
+                rgba[destination++] = value;
+                rgba[destination++] = 255;
+            }
+        }
+
+        enFaceContext.putImageData(enFaceImageData, 0, 0);
+        enFacePanel.classList.add("has-image");
+    }
+
     function labelFor(input) {
         const label = document.querySelector("label[for=\"" + input.id + "\"]");
         return label === null ? input.dataset.config : label.textContent;
@@ -309,6 +432,11 @@
             error: "Error"
         };
 
+        // A new run never shows the previous run's projection.
+        if (name === "starting" && appState !== "starting") {
+            clearEnFace();
+        }
+
         appState = name;
         setState(labels[name] || name, name);
         applyButtons();
@@ -330,6 +458,12 @@
         }
 
         const header = new DataView(buffer, 0, previewHeaderBytes);
+        // A B-scan packet starts with its non-zero width; zero marks the en
+        // face packet (oct_web_protocol.hpp).
+        if (header.getUint32(0, true) === 0) {
+            renderEnFace(buffer);
+            return;
+        }
         const width = header.getUint32(0, true);
         const height = header.getUint32(4, true);
         const bytesPerLine = header.getUint32(8, true);
@@ -448,6 +582,7 @@
             startButton.disabled = true;
             stopButton.disabled = true;
             saveButton.disabled = true;
+            enFaceToggle.disabled = true;
             if (stateElement.className.indexOf("error") === -1) {
                 setState("Disconnected", "disconnected");
             }
@@ -456,6 +591,15 @@
             window.setTimeout(connect, reconnectDelayMs);
         };
     }
+
+    enFaceToggle.addEventListener("click", function () {
+        setEnFace(!enFaceOn, true);
+    });
+    // Committed on Enter or focus loss, like the desktop field.
+    excludedDepthInput.addEventListener("change", function () {
+        clearEnFace();
+        sendEnFace();
+    });
 
     startButton.addEventListener("click", sendStart);
     stopButton.addEventListener("click", function () { send({ command: "stop" }); });

@@ -2,6 +2,7 @@
 
 #include "oct/cuda_helpers.hpp"
 #include "oct/device_image_buffer.hpp"
+#include "oct/en_face.hpp"
 #include "oct/processing_error.hpp"
 #include "oct/raw_frame.hpp"
 
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace oct {
@@ -84,12 +86,15 @@ struct OctPreviewFrame {
     std::vector<std::uint16_t> rawSpectrum;
     // Which active A-line rawSpectrum was taken from.
     std::size_t spectrumALine = 0;
+
+    // The latest completed en face projection of this run.
+    std::shared_ptr<const OctEnFaceFrame> enFace;
 };
 
 inline std::shared_ptr<const OctPreviewFrame> makeOctPreviewFrame(const std::uint8_t* source,
     std::size_t width, std::size_t height,
     const std::uint16_t* spectrumSource = nullptr, std::size_t spectrumSampleCount = 0,
-    std::size_t spectrumALine = 0) {
+    std::size_t spectrumALine = 0, std::shared_ptr<const OctEnFaceFrame> enFace = nullptr) {
     if (source == nullptr) {
         throw ProcessingError("preview source must not be null");
     }
@@ -116,6 +121,7 @@ inline std::shared_ptr<const OctPreviewFrame> makeOctPreviewFrame(const std::uin
             spectrumSampleCount * sizeof(std::uint16_t));
     }
 
+    frame->enFace = std::move(enFace);
     return frame;
 }
 

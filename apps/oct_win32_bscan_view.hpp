@@ -31,6 +31,16 @@ public:
 
     void setFont(HFONT font) noexcept { font_ = font; }
 
+    // Switches the layout and repaints at once, with the images already held.
+    void setEnFaceMode(bool enabled);
+    bool enFaceMode() const noexcept { return enFaceMode_; }
+
+    // Copies the image if its sequence is new; returns whether it was.
+    bool setEnFace(const oct::OctEnFaceFrame& frame);
+    // Back to "waiting for a complete volume", e.g. after the settings or
+    // the run changed.
+    void clearEnFace();
+
 private:
     HWND hwnd_ = nullptr;
     HFONT font_ = nullptr;
@@ -48,7 +58,18 @@ private:
     };
     GrayscaleBitmapInfo bitmapInfo_{};
 
+    bool enFaceMode_ = false;
+    std::vector<std::uint8_t> enFacePixels_;
+    int enFaceWidth_ = 0;
+    int enFaceHeight_ = 0;
+    bool hasEnFace_ = false;
+    std::uint64_t enFaceSequence_ = 0;
+    GrayscaleBitmapInfo enFaceBitmapInfo_{};
+
     void paint(HDC target, const RECT& client);
+    void paintEnFaceMode(HDC memory, int clientWidth, int clientHeight);
+    void drawLabel(HDC memory, int left, int top, const wchar_t* text);
+    void drawCenteredText(HDC memory, RECT area, const wchar_t* text);
 
     static LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 };
