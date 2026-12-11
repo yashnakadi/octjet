@@ -3,21 +3,19 @@
 Thumbs.db
 Desktop.ini
 
-# OCTSharp files
-OCTSharp-main/
-
-# Claude files
+# Local development files
 CLAUDE.md
+.claude/
 
-# BitFlow examples
+# Third-party reference materials
+OCTSharp-main/
 bitflow-examples/
-
-# MCC DAQ examples
 mcc-examples/
+windows-examples/
 
 # Documentations
-docs/*
-!docs/oct-system-startup.txt
+docs/changes.md
+docs/source_map.md
 
 # Editor and IDE settings
 .vscode/
@@ -83,6 +81,3 @@ Makefile
 # Large generated or captured data
 *.raw
 *.dat
-
-# Windows files
-windows-examples/
