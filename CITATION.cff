@@ -5,6 +5,7 @@ title: "OCTJet"
 version: "0.1.0"
 date-released: "2026-12-15"
 repository-code: "https://github.com/yashnakadi/octjet"
+doi: "10.5281/zenodo.25254191"
 authors:
   - given-names: Yash
     family-names: Nakadi

@@ -1,5 +1,7 @@
 # OCTJet
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25254190.svg)](https://doi.org/10.5281/zenodo.25254190)
+
 **Version:** 0.1.0 | **Released:** December 15, 2026
 
 A native C++17/CUDA engine for real-time spectral-domain optical coherence
