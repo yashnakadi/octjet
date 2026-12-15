@@ -16,7 +16,7 @@
 namespace {
 
 constexpr const wchar_t* kWindowClassName = L"OctWin32MainWindow";
-constexpr const wchar_t* kWindowTitle = L"OCT Control";
+constexpr const wchar_t* kWindowTitle = L"OCTJet";
 
 // Private messages from the worker side. Each is posted at most once until
 // the UI thread collects from the mailbox, so neither can accumulate.
@@ -101,7 +101,7 @@ const wchar_t kALineRateTooltip[] =
     L"rate. The same value is used for the B-scan rate, the preview schedule, the deadline, and "
     L"the clock rate NI-DAQmx is told to expect, so it must match the clock measured on PFI8. "
     L"CommCam may still be needed for compatible camera exposure or integration settings, but "
-    L"oct-engine does not use it to set the NI clock frequency.";
+    L"OCTJet does not use it to set the NI clock frequency.";
 const wchar_t kXOffsetTooltip[] =
     L"Added to every commanded X voltage, including the lead-in and the flyback. It translates "
     L"the scan centre and leaves its span unchanged, so the active sweep runs from X min + offset "

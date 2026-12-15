@@ -99,7 +99,7 @@ OctMainWindow::~OctMainWindow() {
 }
 
 void OctMainWindow::buildUi() {
-    setWindowTitle(QStringLiteral("OCT Control"));
+    setWindowTitle(QStringLiteral("OCTJet"));
 
     QWidget* const central = new QWidget(this);
     QHBoxLayout* const rootLayout = new QHBoxLayout(central);

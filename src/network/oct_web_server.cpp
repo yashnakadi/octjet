@@ -165,7 +165,7 @@ public:
     void run(http::request<Body, http::basic_fields<Allocator>> request) {
         stream_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
         stream_.set_option(websocket::stream_base::decorator([](websocket::response_type& response) {
-            response.set(http::field::server, "oct-engine");
+            response.set(http::field::server, "OCTJet");
         }));
 
         stream_.async_accept(request, beast::bind_front_handler(&WebSocketSession::onAccept, shared_from_this()));
@@ -265,7 +265,7 @@ private:
 
     http::response<http::string_body> makeError(http::status status, const std::string& why) {
         http::response<http::string_body> response{status, request_.version()};
-        response.set(http::field::server, "oct-engine");
+        response.set(http::field::server, "OCTJet");
         response.set(http::field::content_type, "text/plain");
         response.keep_alive(request_.keep_alive());
         response.body() = why;
@@ -310,7 +310,7 @@ private:
         }
 
         http::response<http::string_body> response{http::status::ok, request_.version()};
-        response.set(http::field::server, "oct-engine");
+        response.set(http::field::server, "OCTJet");
         response.set(http::field::content_type, webMimeType(target));
         response.keep_alive(request_.keep_alive());
         response.body() = std::move(contents);

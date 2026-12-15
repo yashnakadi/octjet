@@ -1,4 +1,4 @@
-// oct_web: web frontend for the OCT engine.
+// oct_web: web frontend for OCTJet.
 
 #include "oct/oct_session.hpp"
 #include "oct/oct_web_protocol.hpp"
@@ -372,7 +372,7 @@ int main() {
             }
         });
 
-        std::printf("OCT web server listening on port %u\n",
+        std::printf("OCTJet web server listening on port %u\n",
             static_cast<unsigned>(oct::kDefaultWebPort));
         std::printf("Open http://%s:%u\n", kJetsonLanAddress,
             static_cast<unsigned>(oct::kDefaultWebPort));

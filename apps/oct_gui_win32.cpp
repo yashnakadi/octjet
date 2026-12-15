@@ -30,7 +30,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE /*previous*/, PWSTR /*commandL
         // the worker thread, which it joins before its window is destroyed.
         OctWin32MainWindow window;
         if (!window.create(instance, showCommand)) {
-            MessageBoxW(nullptr, L"The OCT Control window could not be created.", L"OCT Control",
+            MessageBoxW(nullptr, L"The OCTJet window could not be created.", L"OCTJet",
                 MB_OK | MB_ICONERROR);
             exitCode = 1;
         } else {

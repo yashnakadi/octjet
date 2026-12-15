@@ -81,3 +81,7 @@ Makefile
 # Large generated or captured data
 *.raw
 *.dat
+
+# Local vendor camera configuration files
+*.ccf
+*.bfml

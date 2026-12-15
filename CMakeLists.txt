@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.18)
-project(oct-engine VERSION 0.1.0 LANGUAGES CXX)
+project(octjet VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# CUDA is required. oct-engine targets the NVIDIA Jetson AGX Orin, and also
+# CUDA is required. OCTJet targets the NVIDIA Jetson AGX Orin, and also
 # builds on the Windows OCT workstation (MSVC + CUDA).
 #
 # On Windows the compute capability of the workstation GPU must be given
@@ -23,7 +23,7 @@ include(CheckLanguage)
 check_language(CUDA)
 if(NOT CMAKE_CUDA_COMPILER)
   message(FATAL_ERROR
-    "oct-engine requires the CUDA toolchain and targets the NVIDIA Jetson "
+    "OCTJet requires the CUDA toolchain and targets the NVIDIA Jetson "
     "AGX Orin. No CUDA compiler was found; install the JetPack CUDA toolkit "
     "or set CMAKE_CUDA_COMPILER to the nvcc path.")
 endif()
@@ -570,6 +570,21 @@ else()
     "and its tests are unaffected.")
 endif()
 
+# --- Tests -----------------------------------------------------------------
+#
+# The test suite is kept outside the published repository. OFF by default, so
+# a fresh clone configures and builds the production targets without tests/.
+# Turn it on only where a tests/ directory is present.
+option(OCT_BUILD_TESTS "Build the local test suite in tests/ (not part of the published repository)" OFF)
+
+if(OCT_BUILD_TESTS)
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+  message(FATAL_ERROR
+    "OCT_BUILD_TESTS=ON, but ${CMAKE_CURRENT_SOURCE_DIR}/tests does not exist. "
+    "The test suite is not part of the published repository; configure with "
+    "-DOCT_BUILD_TESTS=OFF (the default).")
+endif()
+
 enable_testing()
 
 # Test-only helpers (for example tests/cuda_raw_test_frame.hpp) live under
@@ -764,3 +779,4 @@ endif()
 # add_executable(oct_diagnostics_test tests/test_oct_diagnostics.cpp)
 # target_link_libraries(oct_diagnostics_test PRIVATE oct_core oct_warnings)
 # add_test(NAME oct_diagnostics COMMAND oct_diagnostics_test)
+endif() # OCT_BUILD_TESTS

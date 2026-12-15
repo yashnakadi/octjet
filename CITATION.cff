@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it and the associated research manuscript."
+type: software
+title: "OCTJet"
+version: "0.1.0"
+date-released: "2026-12-15"
+repository-code: "https://github.com/yashnakadi/octjet"
+authors:
+  - given-names: Yash
+    family-names: Nakadi
+    affiliation: "Department of Computer Science and Engineering, University at Buffalo"
+abstract: >-
+  C++17/CUDA software for real-time spectral-domain optical coherence
+  tomography on NVIDIA Jetson and Windows platforms, integrating high-speed
+  camera acquisition, GPU reconstruction, hardware-synchronized galvanometer
+  control, live visualization, and raw data capture.
+license: MIT
+keywords:
+  - optical coherence tomography
+  - spectral-domain OCT
+  - CUDA
+  - NVIDIA Jetson
+  - embedded computing
+  - real-time imaging
+  - biomedical imaging

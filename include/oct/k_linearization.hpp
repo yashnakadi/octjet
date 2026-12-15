@@ -65,8 +65,7 @@ public:
     float weight(std::size_t k) const;
 };
 
-// Builds the interpolation map from measured calibration phase, reproducing
-// the calibration behavior of the existing OCTSharp system:
+// Builds the interpolation map from measured calibration phase:
 //   1. measured phase values are associated with pixel positions 1..N
 //   2. N uniformly spaced phase values span the first to the last measurement
 //   3. a third-order least-squares polynomial fits pixelPosition = f(phase)
